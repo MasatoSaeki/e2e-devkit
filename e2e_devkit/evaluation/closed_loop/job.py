@@ -394,10 +394,14 @@ def _publish_traces(sources: Sequence[Path], output_dir: Path) -> None:
         def copy(source: str, target: str) -> None:
             copies.append(pool.submit(shutil.copy2, source, target))
 
-        for source in sources:
-            shutil.copytree(source, staging, copy_function=copy, dirs_exist_ok=True)
-    for copied in copies:
-        copied.result()
+        try:
+            for source in sources:
+                shutil.copytree(source, staging, copy_function=copy, dirs_exist_ok=True)
+            for copied in copies:
+                copied.result()
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
     _remove_tree(output_dir / "rollouts")
     staging.rename(output_dir / "rollouts")
 
