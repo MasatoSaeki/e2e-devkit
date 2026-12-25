@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -16,6 +17,7 @@ from t4scene.data.array_ops import to_numpy
 
 from e2e_devkit.common.artifact_io import fingerprint, write_json_atomic
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     EXECUTION_SETTINGS,
     RankInfo,
@@ -388,6 +390,22 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
             driver.close()  # type: ignore[unreachable]
 
 
+def _changed_settings(config: SceneOpenLoopConfig, folder: Path) -> list[str]:
+    """The settings that the rank of ``folder`` ran with another value than ``config`` has.
+
+    None are known without the rank's ``config.json``.
+    """
+    path = folder / "config.json"
+    if not path.is_file():
+        return []
+    ran = json.loads(path.read_text(encoding="utf-8"))
+    return [
+        name
+        for name, value in asdict(config).items()
+        if name not in EXECUTION_SETTINGS and fingerprint(ran.get(name)) != fingerprint(value)
+    ]
+
+
 def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     from .report import write_report
 
@@ -395,9 +413,15 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     expected_fingerprint = config_fingerprint(config)
     records = []
     folders = [output / f"rank-{rank}" for rank in range(config.world_size)]
-    summaries = read_rank_records(
-        [folder / "summary.json" for folder in folders], run=expected_fingerprint
-    )
+    try:
+        summaries = read_rank_records(
+            [folder / "summary.json" for folder in folders], run=expected_fingerprint
+        )
+    except ValueError as error:
+        changed = {f.name: names for f in folders if (names := _changed_settings(config, f))}
+        if not changed:
+            raise
+        raise DevkitError(f"{error}; settings unlike this configuration: {changed}") from error
     for rank, (folder, summary) in enumerate(zip(folders, summaries, strict=True)):
         saved = case_records(folder)
         if saved.keys() != set(summary["case_ids"]):

@@ -4,6 +4,8 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- A merge of open-loop ranks that ran with other settings names the ranks and the settings, for
+  example `{'rank-1': ['batch_size']}`. It said only that "the ranks ran different runs".
 - With `--launch-ranks`, ranks on one GPU (a GPU listed several times in `CUDA_VISIBLE_DEVICES`) share
   their CPUs, instead of each keeping to its own part of them. `usable_cpus()` in a rank, and with it
   the thread count of the `autoware_control` controllers, is still the rank's equal share. Such a

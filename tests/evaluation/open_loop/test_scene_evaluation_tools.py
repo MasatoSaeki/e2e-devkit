@@ -14,6 +14,7 @@ from t4scene.data.ego import planar_pose_3d
 from t4scene.data.route import RouteSequence
 
 from e2e_devkit.cli import main
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import RankInfo, write_rank_record
 from e2e_devkit.drivers.contract import StatelessDriver
 from e2e_devkit.evaluation.base.evaluator import EvaluatorInput, EvaluatorResult
@@ -1946,7 +1947,7 @@ def test_rank_visualizations_survive_relocation(tmp_path, monkeypatch, absolute_
     shutil.move(original / "results", moved)
     monkeypatch.chdir(collected)
     config = replace(config, output=str(moved) if absolute_output else "results")
-    with pytest.raises(ValueError, match="different runs"):
+    with pytest.raises(DevkitError, match=r"different runs; .*'rank-0': \['driver'\], 'rank-1'"):
         job.merge(replace(config, driver={"different": True}))
     report = job.merge(config)
     assert report["completed"] == 2 and report["errors"] == 0
