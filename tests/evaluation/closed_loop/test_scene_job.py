@@ -1283,8 +1283,10 @@ def test_a_rerun_drops_the_traces_of_earlier_runs(tmp_path):
     assert not (merged / ".rollouts.staging").exists()
 
 
-@pytest.mark.parametrize("writer", ["write_text_atomic", "write_csv_atomic", "write_json_atomic"])
-def test_a_lone_rank_merges_again_after_a_failed_write(tmp_path, monkeypatch, writer):
+@pytest.mark.parametrize(
+    "unwritten", ["segments.jsonl", "tdigests.jsonl", "failures.csv", "summary.json", "run.json"]
+)
+def test_a_lone_rank_merges_again_after_a_failed_write(tmp_path, monkeypatch, unwritten):
     """The in-place merge removes the rank's own files only once the whole report is written."""
     pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
     from e2e_devkit.evaluation.closed_loop import job
@@ -1296,11 +1298,17 @@ def test_a_lone_rank_merges_again_after_a_failed_write(tmp_path, monkeypatch, wr
     source, rules = job.build_job(_rank_config(listing) | {"mining": mining}, "cpu")
     job.run_rank(source, rules, run, 0, 1)
 
-    def disk_full(*_args, **_kwargs):
-        raise OSError("No space left on device")
+    def full_at_one_file(write):
+        def writer(path, *args, **kwargs):
+            if path.name == unwritten:
+                raise OSError("No space left on device")
+            return write(path, *args, **kwargs)
+
+        return writer
 
     with monkeypatch.context() as patch:
-        patch.setattr(job, writer, disk_full)
+        for name in ("write_text_atomic", "write_csv_atomic", "write_json_atomic"):
+            patch.setattr(job, name, full_at_one_file(getattr(job, name)))
         with pytest.raises(OSError, match="No space left"):
             job.merge_ranks([run], run)
     assert job.merge_ranks([run], run)["all"]["n_segments"] == 2
