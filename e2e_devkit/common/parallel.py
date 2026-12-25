@@ -19,8 +19,9 @@ def usable_cpus() -> int:
     This is its affinity (which Slurm, cgroups and `LocalDistributedLauncher` set), not the
     machine's. It is the process's equal share of them when other ranks run on the same CPUs:
     those of a `LocalDistributedLauncher` on one GPU, or of an external launcher that does not pin
-    (torchrun sets `LOCAL_WORLD_SIZE`). The share is rounded up: ranks wait for the GPU in turn, and
-    rounded down the CPUs they cannot divide evenly would stay idle.
+    (torchrun sets `LOCAL_WORLD_SIZE`). The share is rounded up:
+    rounded down, the CPUs that the ranks cannot divide evenly would stay idle, while a few threads
+    more than CPUs cost little.
     """
     sharing = int(os.environ.get(RANKS_SHARING_CPUS, os.environ.get("LOCAL_WORLD_SIZE", "1")))
     return math.ceil(len(os.sched_getaffinity(0)) / sharing)
