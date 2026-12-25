@@ -24,6 +24,5 @@ class StopOvershootEvaluator(BehaviorEvaluator):
     zero_rows_absent = True
     torch_kernel = True
     scene_evidence_broadcasts = True
-    # One call per Scene is bound by kernel launches, and a Scene's route lanes are few, so the
-    # padded batch stays small.
+    # One call per Scene is bound by kernel launches on a GPU, the default device.
     scenes_batch = True
