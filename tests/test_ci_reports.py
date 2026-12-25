@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 import yaml
 
 CHECKER = Path(__file__).resolve().parents[1] / ".github/scripts/check_junit.py"
@@ -266,6 +267,15 @@ def test_pytest_shards_deal_out_the_tests_left_after_deselection():
 def test_an_invalid_shard_is_a_usage_error(spec):
     code, _ = _collected({"T4E2E_TEST_SHARD": spec}, "tests/test_ci_reports.py")
     assert code == pytest.ExitCode.USAGE_ERROR
+
+
+def test_a_test_without_the_gpu_marker_sees_no_gpu():
+    """So the CPU tests pass on a GPU machine as they do in CI (`tests/conftest.py`)."""
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
+    assert not torch.cuda.is_available() and torch.cuda.device_count() == 0
+    code = "import torch; print(torch.cuda.device_count())"
+    child = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert child.stdout.strip() == "0"
 
 
 def test_every_sharded_job_runs_each_shard_exactly_once():

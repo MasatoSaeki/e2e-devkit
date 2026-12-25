@@ -361,7 +361,7 @@ def test_the_outline_of_duplicate_lanes_keeps_their_edges_once():
     ]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.gpu
 def test_the_outline_drawn_on_a_gpu_is_the_cpus():
     data = _three_lanes()
     cpu = lanes_union_outline(lane_edges(data), [31, 32, 33], "cpu")
