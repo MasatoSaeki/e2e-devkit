@@ -247,7 +247,8 @@ def _selections(
 ) -> Iterator[tuple[tuple, tuple]]:
     """Each scene's selection, in order. With ``max_scenes`` the scenes are read in
     batches, so a sampling build stops reading once it has its scenes."""
-    if workers <= 1 or not work:
+    workers = min(workers, len(work))  # one scene is read here, without a pool
+    if workers <= 1:
         yield from ((item, select(item)) for item in work)
         return
     batch = len(work) if max_scenes is None else 4 * workers
