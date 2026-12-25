@@ -27,3 +27,10 @@ corners and polyline projection call `e2e_devkit.geometry`, so they are not
 byte-identical to their sources and carry no VENDORED header. Tests pin the native scorer to
 a reference implementation kept in `tests/fixtures/` (`pdms_reference.py`, `pdms_oracle.py`).
 [NOTICE](NOTICE) credits NAVSIM (Apache-2.0), which they are ported from.
+
+`tests/evaluation/evaluators/proposal_score/test_navsim.py` also pins extended comfort to verdicts of
+NAVSIM's own `ego_is_two_frame_extended_comfort` (`pdm_comfort_metrics.py` in
+`navsim/planning/simulation/planner/pdm_planner/scoring/`, tag `v2.2`, commit `359c7f7`, Apache-2.0),
+run once on generated drives. To make them again, call it with the previous drive from step `shift`, the
+current drive over the overlap of `41 - shift` steps, and the times `arange(41 - shift) * 0.1`. Only the
+verdicts are stored, no code.

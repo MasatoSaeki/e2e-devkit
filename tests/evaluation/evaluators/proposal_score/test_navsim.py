@@ -231,6 +231,47 @@ def test_extended_comfort_matches_the_navsim_reference_on_noisy_plan_pairs():
     assert {expected for expected, _ in verdicts} == {0.0, 1.0}
 
 
+# The verdicts of NAVSIM's own ``ego_is_two_frame_extended_comfort`` (tag v2.2) on ``_drive_pair``.
+NAVSIM_EXTENDED_COMFORT = [
+    # extra waves of the longitudinal and lateral acceleration and of the heading; 1 and 5 steps later
+    (0, 0, 0, True, True),
+    (0.5, 0, 0, True, False),
+    (0.9, 0, 0, False, False),
+    (1.1, 0, 0, False, False),
+    (-1.5, 0, 0, False, False),
+    (0, 0.5, 0, True, True),
+    (0, 0.9, 0, False, False),
+    (0, 1.2, 0, False, False),
+    (0, 0, 0.02, True, True),
+    (0, 0, 0.04, False, False),
+    (0, 0, 0.06, False, False),
+    (0, 0, 0.1, False, False),
+    (0.4, 0.4, 0.02, True, True),
+]
+
+
+def _drive_pair(accel, lateral, turn, shift):
+    """Two drives of 4 s at 10 Hz, the second ``shift`` steps later with an extra wave in each signal."""
+    times = np.arange(41 + shift) * 0.1
+    states = np.zeros((41 + shift, reference.STATE_SIZE))
+    states[:, reference.STATE_ACC_X] = np.sin(1.5 * times)
+    states[:, reference.STATE_ACC_Y] = 0.5 * np.cos(times)
+    states[:, reference.STATE_HEADING] = 0.1 * np.sin(times)
+    previous, current = states[:41], states[shift:].copy()
+    current[:, reference.STATE_ACC_X] += accel * np.cos(2.0 * times[:41])
+    current[:, reference.STATE_ACC_Y] += lateral * np.sin(2.0 * times[:41])
+    current[:, reference.STATE_HEADING] += turn * np.sin(2.0 * times[:41])
+    return torch.as_tensor(previous), torch.as_tensor(current)
+
+
+@pytest.mark.parametrize("column, shift", [(3, 1), (4, 5)])
+def test_extended_comfort_gives_the_verdicts_of_navsims_own_code(column, shift):
+    pairs = [_drive_pair(*row[:3], shift) for row in NAVSIM_EXTENDED_COMFORT]
+    previous, current = (torch.stack(drives) for drives in zip(*pairs, strict=True))
+    verdicts = extended_comfort_torch(previous, current, 0.1, shift)
+    assert verdicts.bool().tolist() == [row[column] for row in NAVSIM_EXTENDED_COMFORT]
+
+
 def _swept_states(n_history: int, amplitude: float):
     """One 4 s plan at 10 Hz behind ``n_history`` frames of history."""
     total = n_history + 40
