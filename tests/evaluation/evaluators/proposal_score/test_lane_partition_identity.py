@@ -14,13 +14,8 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.navsim import (
     _components,
     _prepare_scene,
 )
-from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import (
-    MapTensors,
-    window_scene_from_arrays,
-)
 from e2e_devkit.evaluation.evaluators.proposal_score.map_geometry import (
     map_layers,
-    map_scene_arrays,
     registration,
 )
 from e2e_devkit.evaluation.evaluators.proposal_score.scorer import T4NavSimScorer
@@ -127,85 +122,11 @@ def test_internal_partition_seams_are_not_lane_edges_and_holes_stay_excluded(xy,
     assert flags(rings, [-7] * len(rings), xy) == ([False, in_hole], [False, in_hole])
 
 
-def test_restricting_map_polygons_keeps_parent_ids_aligned():
-    scene = scene_with_native_map()
-    scene.map, _ = lane_map(True)
-    arrays = map_scene_arrays(
-        scene.current_frame,
-        registration(scene.current_frame),
-        [np.empty((0, 9))],
-        [np.empty(0, dtype=int)],
-        interval_s=0.1,
-        track_ids=None,
-    )
-    _, original = window_scene_from_arrays(arrays, torch.device("cpu"), torch.float64)
-    keep = torch.arange(len(original.edge_starts)) % 2 == 0
-    restricted = original.restricted_to(keep)
-    assert len(restricted.lane_groups[0]) == len(restricted.lane_indices)
-    old_groups = original.lane_groups[0][keep[original.lane_indices]]
-    new_groups, group_count = restricted.lane_groups
-    torch.testing.assert_close(
-        new_groups[:, None] == new_groups[None, :],
-        old_groups[:, None] == old_groups[None, :],
-    )
-    assert sorted(new_groups.unique().tolist()) == list(range(group_count))
-    torch.testing.assert_close(
-        restricted.edge_starts[restricted.lane_indices],
-        original.edge_starts[original.lane_indices][keep[original.lane_indices]],
-    )
-
-
-@pytest.mark.parametrize(
-    "selected,expected_groups",
-    [([4096], [0]), ([4095, 4096], [0, 0]), ([17, 4095, 4096], [0, 1, 1]), ([], [])],
-)
-def test_restricted_parent_groups_are_compact_without_changing_area_scores(
-    selected, expected_groups
-):
-    # 4096 physical lanes; the final lane has two adjacent polygon pieces.
-    far = np.asarray(shapely.box(100, 100, 110, 110).exterior.coords)
-    rings = [far] * 4095 + [
-        np.asarray(shapely.box(-10, -10, 0, 10).exterior.coords),
-        np.asarray(shapely.box(0, -10, 10, 10).exterior.coords),
-    ]
-    packed = torch.from_numpy(pack_rings_numpy(rings))
-    indices = torch.arange(len(rings))
-    original = MapTensors(
-        edge_starts=packed[:, :-1],
-        edge_ends=packed[:, 1:],
-        drivable_area_indices=indices,
-        lane_indices=indices,
-        on_route_lane_indices=indices,
-        intersection_indices=indices[:0],
-        lane_groups=(torch.cat([torch.arange(4096), torch.tensor([4095])]), 4096),
-    )
-    keep = torch.zeros(len(rings), dtype=torch.bool)
-    keep[selected] = True
-    restricted = original.restricted_to(keep)
-    assert restricted.lane_groups[0].tolist() == expected_groups
-    assert restricted.lane_groups[1] == len(set(expected_groups))
-    assert original.lane_groups[1] == 4096
-    # A second restriction must preserve the compact grouping too.
-    repeated = restricted.restricted_to(torch.ones(len(selected), dtype=torch.bool))
-    torch.testing.assert_close(repeated.lane_groups[0], restricted.lane_groups[0])
-    assert repeated.lane_groups[1] == restricted.lane_groups[1]
-
+def test_a_corner_in_two_pieces_of_a_lane_counts_once():
+    """Both pieces of the first lane hold the whole ego and a second lane its left half: the ego is in one lane."""
+    pieces = [shapely.box(-10, -10, 10, 10)] * 2 + [shapely.box(-10, 0, 10, 10)]
+    rings = torch.from_numpy(pack_rings_numpy([np.asarray(x.exterior.coords) for x in pieces]))
     corners = torch.from_numpy(ego_corners(0.0, 0.0, 0.0, 4.0, 2.0))[None, None]
-
-    def areas(groups):
-        return ego_areas_torch(
-            corners,
-            restricted.edge_starts,
-            restricted.edge_ends,
-            restricted.drivable_area_indices,
-            restricted.lane_indices,
-            groups,
-        )
-
-    compact = areas(restricted.lane_groups)
-    sparse = areas((original.lane_groups[0][keep], 4096))
-    for actual, expected in zip(compact, sparse, strict=True):
-        torch.testing.assert_close(actual, expected)
-    # Splitting one lane must not turn crossing its internal seam into a lane violation.
-    assert not compact[0].item()
-    assert compact[1].item() == (len(selected) < 2)
+    every, lanes = torch.arange(3), (torch.tensor([0, 0, 1]), 2)
+    flags = ego_areas_torch(corners, rings[:, :-1], rings[:, 1:], every, every, lanes)
+    assert [flag.item() for flag in flags] == [False, False]

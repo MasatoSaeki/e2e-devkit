@@ -14,6 +14,9 @@ from e2e_devkit.geometry.segments import (
 
 #: How far off an edge `union_outline` probes whether the polygons cover each side of it.
 OUTLINE_PROBE_M = 1e-3
+#: The most pairs `polygons_containing` takes at once on a CPU, so that a chunk stays in its cache; a
+#: GPU is fastest with few large chunks.
+CPU_CHUNK_PAIRS = 250_000
 
 
 def _edges(
@@ -104,27 +107,48 @@ def polygons_containing(
     edge_starts: torch.Tensor,
     edge_ends: torch.Tensor,
     max_pairs: int = MAX_POINT_SEGMENT_PAIRS,
+    *,
+    bounds: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return every pair of a point `(P, 2)` and a polygon, given by its edges `(M, E, 2)`, that contains it, as point and polygon indices `(K,)` ordered by point.
+    """Return every pair of a point `(..., P, 2)` and a polygon, given by its edges `(M, E, 2)`, that contains it, as point and polygon indices `(K,)` ordered by point.
 
-    Containment is `points_in_polygons`. Only polygons whose bounding box holds the point are ray
-    cast, so many points against every lane of a map stay cheap; padding edges collapsed onto a
-    vertex leave the box unchanged. Points are taken in chunks of at most `max_pairs` point-polygon
-    pairs to bound memory.
+    Leading dimensions hold sets of points, such as the poses of several plans; the point indices run
+    through all sets. Containment is `points_in_polygons`. A polygon is compared with a set only when
+    their bounding boxes meet, and ray cast only for the points in its box, so many points against
+    every lane of a map stay cheap; padding edges collapsed onto a vertex leave the box unchanged.
+    `bounds` `(M, 4)`, the boxes as `[min_x, min_y, max_x, max_y]`, saves computing them from the
+    edges. Point-polygon pairs, then point-edge pairs, are taken in chunks of at most `max_pairs` to
+    bound memory.
     """
-    low = torch.minimum(edge_starts, edge_ends).amin(-2)
-    high = torch.maximum(edge_starts, edge_ends).amax(-2)
     empty = torch.empty(0, dtype=torch.long, device=points.device)
-    found_points, found_polygons = [empty], [empty]
-    chunk = max(1, max_pairs // max(1, low.shape[0]))
-    for offset in range(0, points.shape[0], chunk):
-        part = points[offset : offset + chunk]
-        near = ((part[:, None] >= low[None]) & (part[:, None] <= high[None])).all(-1)
-        point, polygon = near.nonzero(as_tuple=True)
-        inside = points_in_polygons(part[point], edge_starts[polygon], edge_ends[polygon])
-        found_points.append(point[inside] + offset)
-        found_polygons.append(polygon[inside])
-    return torch.cat(found_points), torch.cat(found_polygons)
+    if not points.numel() or not edge_starts.numel():
+        return empty, empty
+    if not points.is_cuda:
+        max_pairs = min(max_pairs, CPU_CHUNK_PAIRS)
+    count, polygons = points.shape[-2], edge_starts.shape[0]
+    sets, flat = points.reshape(-1, count, 2), points.reshape(-1, 2)
+    if bounds is None:
+        low = torch.minimum(edge_starts, edge_ends).amin(-2)
+        high = torch.maximum(edge_starts, edge_ends).amax(-2)
+    else:
+        low, high = bounds[:, :2], bounds[:, 2:]
+    # Tested as "not apart", so an unknown (NaN) point does not hide the others of its set.
+    apart = (low > sets.amax(1, keepdim=True)) | (high < sets.amin(1, keepdim=True))
+    candidates = (~apart.any(-1)).nonzero()
+    boxed = [empty]
+    for part in candidates.split(max(1, max_pairs // count)):
+        members, box = sets[part[:, 0]], part[:, 1, None]
+        near = ((members >= low[box]) & (members <= high[box])).all(-1)
+        pair, point = near.nonzero(as_tuple=True)
+        boxed.append((part[pair, 0] * count + point) * polygons + part[pair, 1])
+    found = [empty]
+    for part in torch.cat(boxed).split(max(1, max_pairs // edge_starts.shape[1])):
+        point, polygon = part // polygons, part % polygons
+        found.append(
+            part[points_in_polygons(flat[point], edge_starts[polygon], edge_ends[polygon])]
+        )
+    pairs = torch.cat(found).sort().values
+    return pairs // polygons, pairs % polygons
 
 
 def segments_intersect_rings(
@@ -384,9 +408,7 @@ def union_outline(
     first, last = torch.cat(piece_starts), torch.cat(piece_ends)
     middle, reach = (first + last) / 2, torch.cat(piece_normals) * OUTLINE_PROBE_M
     probes = torch.cat((middle + reach, middle - reach))
-    point, _ = polygons_containing(
-        probes, edge_starts, edge_ends, max_pairs=max(1, max_pairs // 8 // max(1, width))
-    )
+    point, _ = polygons_containing(probes, edge_starts, edge_ends, max_pairs=max(1, max_pairs // 8))
     covered = torch.zeros(len(probes), dtype=torch.bool, device=probes.device)
     covered[point] = True
     outer = covered[: len(middle)] != covered[len(middle) :]

@@ -66,17 +66,6 @@ class TrackTensors:
     # ego's (TTC-extended) reach bbox are droppable with no effect.
     bboxes: torch.Tensor | None = None
 
-    def restricted_to(self, keep: torch.Tensor) -> "TrackTensors":
-        kept = keep.nonzero(as_tuple=False).squeeze(-1)
-        return TrackTensors(
-            corners=self.corners[:, kept],
-            valid=self.valid[:, kept],
-            is_agent_instance=self.is_agent_instance[kept],
-            velocity=self.velocity[kept],
-            is_agent_type=self.is_agent_type[kept],
-            bboxes=None if self.bboxes is None else self.bboxes[kept],
-        )
-
 
 def _relative_angle(
     ego_xy: torch.Tensor,  # [..., 2]

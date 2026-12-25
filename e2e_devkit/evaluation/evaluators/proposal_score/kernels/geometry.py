@@ -1,35 +1,15 @@
-"""The GPU oracle's ego footprints from state arrays and its reference path, on ``e2e_devkit.geometry``.
+"""The reference path of the scores, on ``e2e_devkit.geometry``.
 
-Ports of ``state_array_to_coords_array`` (ego corner/center coordinates from
-state arrays) and shapely's ``line_locate_point`` (arc-length projection onto
-a polyline) with ``PDMPath`` interpolation.
+A port of shapely's ``line_locate_point`` (arc-length projection onto a polyline) with
+``PDMPath`` interpolation.
 """
 
 from __future__ import annotations
 
 import torch
 
-from e2e_devkit.geometry.angles import cos_sin_to_yaw, unwrap_yaws, wrap_angle, yaw_to_cos_sin
-from e2e_devkit.geometry.boxes import box_corners
+from e2e_devkit.geometry.angles import cos_sin_to_yaw, unwrap_yaws, wrap_angle
 from e2e_devkit.geometry.polylines import arc_lengths, interpolate_at_arc, project_onto_segments
-from e2e_devkit.sim.proposals.enums import StateIndex
-
-
-def state_array_to_coords_torch(
-    states: torch.Tensor,  # [..., 11]
-    half_length: float,
-    half_width: float,
-    center_offset: float,
-) -> torch.Tensor:  # [..., 5, 2]
-    """Ego bounding-box corners and center from state arrays (``geometry.boxes.box_corners``)."""
-    heading = yaw_to_cos_sin(states[..., StateIndex.HEADING])
-    pose = torch.cat((states[..., :2], heading), dim=-1)
-    offset = torch.full_like(states[..., 0], center_offset)
-    corners = box_corners(
-        pose, offset, torch.full_like(offset, 2.0 * half_length), torch.full_like(offset, 2.0 * half_width)
-    )
-    center = states[..., :2] + heading * center_offset
-    return torch.cat((corners, center[..., None, :]), dim=-2)
 
 
 class TorchPolyline:

@@ -1,21 +1,30 @@
 """The same physical scene scores identically with shared map-space geometry."""
 
+from copy import copy
 from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from lanelet2.core import Lanelet, LineString3d, Point3d
 from t4scene.data.ego import planar_pose_3d
 from t4scene.data.objects import BoxObjects, CylinderObjects, Objects, ObjectSequence
+from t4scene.data.route import RouteData, RouteSegment, RouteSequence
 from t4scene.taxonomy import PerceptionLabelV1
 
 from e2e_devkit.data.t4.source import SceneSource
 from e2e_devkit.data.t4.writer import SceneDatasetWriter
+from e2e_devkit.evaluation.contacts.collisions import TrackTensors
 from e2e_devkit.evaluation.evaluators.proposal_score.kernels.navsim import (
     _components,
     _prepare_scene,
     _resolve_device_dtype,
 )
+from e2e_devkit.evaluation.evaluators.proposal_score.kernels.oracle import (
+    _area_flags,
+    _reachable_tracks,
+)
+from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import MapTensors
 from e2e_devkit.evaluation.evaluators.proposal_score.map_geometry import (
     map_layers,
     registration,
@@ -28,8 +37,10 @@ from e2e_devkit.evaluation.evaluators.proposal_score.types import (
 )
 from e2e_devkit.maps.lane_index import evaluation_map_geometry
 from e2e_devkit.maps.queries import map_queries
+from e2e_devkit.sim.proposals.enums import StateIndex
 from tests.fixtures.maps import scene_with_native_map
 from tests.fixtures.pdms_oracle import _dense_poses, _simulate
+from tests.fixtures.pdms_reference import ego_corners
 from tests.fixtures.plans import plan_of
 
 METRICS = [
@@ -89,9 +100,17 @@ def scores(scene, dtype):
 def test_components_of_a_batch_equal_each_item_scored_alone():
     config = T4NavSimScorerConfig(device="cpu", version="v1", metric_names=METRICS)
     items = []
-    for lateral in [0.0, 1.5, -2.0, 0.3]:
-        scene = scene_with_native_map()
+    shared = scene_with_native_map()
+    for lateral, on_shared_map, reachable in [
+        (0.0, True, True),
+        (1.5, False, True),
+        (-2.0, True, True),
+        (0.3, True, False),
+    ]:
+        scene = copy(shared) if on_shared_map else scene_with_native_map()
         obstacle(scene)
+        if not reachable:
+            scene.annotations.values.boxes.positions[:, 0] += 500.0
         poses = np.column_stack([np.arange(1, 41) * 0.5, np.full(40, lateral), np.zeros(40)])
         plan = plan_of(poses)
         prepared = _prepare_scene(scene, config, torch.device("cpu"), torch.float64, METRICS)
@@ -184,6 +203,66 @@ def test_geometry_and_device_buffers_are_reused_but_route_is_not_stale(tmp_path)
     assert one.gpu_scene.map_tensors.on_route_lane_indices.numel() > 0
     assert two.gpu_scene.map_tensors.on_route_lane_indices.numel() == 0
     assert static_map_geometry(first.map) is static_map_geometry(second.map)
+
+
+def test_the_areas_of_a_batch_are_those_of_each_item_s_own_map():
+    """One pose on a map that holds it, on one that lies elsewhere, on one with a lane border under it, and on the first again."""
+
+    def rectangles(bounds, intersections):
+        bounds = torch.tensor(bounds, dtype=torch.float64)
+        ring, lanes = bounds[:, [[0, 1], [2, 1], [2, 3], [0, 3]]], torch.arange(len(bounds))
+        return MapTensors(
+            ring, ring.roll(-1, 1), lanes, lanes, lanes, lanes[:intersections], bboxes=bounds
+        )
+
+    here = rectangles([[-10.0, -5.0, 10.0, 5.0]], 1)
+    elsewhere = rectangles([[90.0, -5.0, 110.0, 5.0]], 1)
+    border = rectangles([[-10.0, -5.0, 10.0, 0.0], [-10.0, 0.0, 10.0, 5.0]], 0)
+    corners = torch.from_numpy(ego_corners(0.0, 0.0, 0.0, 4.0, 2.0)).expand(4, 1, 4, 2)
+    states = torch.zeros(4, 1, 11, dtype=torch.float64)
+    fault_area, in_intersection = _area_flags(states, corners, [here, elsewhere, border, here])
+    assert fault_area.flatten().tolist() == [False, True, True, False]
+    assert in_intersection.flatten().tolist() == [True, False, False, True]
+
+
+def test_an_item_keeps_only_its_own_tracks_that_the_ego_can_reach():
+    """At 10 m/s the ego reaches 10 m beyond its box; a track level with it but 500 m on is dropped."""
+    bounds = [[5, 0, 7, 2], [500, 0, 502, 2], [500, 0, 502, 2], [0, 5, 2, 7]]
+    tracks = TrackTensors(*[torch.empty(0)] * 5, bboxes=torch.tensor(bounds, dtype=torch.float64))
+    states = torch.zeros(2, 1, 11, dtype=torch.float64)
+    states[..., StateIndex.VELOCITY_X] = 10.0
+    corners = torch.from_numpy(ego_corners(0.0, 0.0, 0.0, 4.0, 2.0)).expand(2, 1, 4, 2)
+    kept = _reachable_tracks(states, corners, tracks, [2, 2])
+    assert [columns.tolist() for columns in kept] == [[0], [3]]
+
+
+def test_driving_direction_of_plans_on_one_map_counts_each_plan_s_own_route():
+    """Two plans down one lane, in one batch: it is the first plan's route, the second's is a separate lane beside it."""
+    ids = iter(range(100, 200))
+
+    def line(y):
+        points = [Point3d(next(ids), x, y, 0) for x in (-20, 30)]
+        return LineString3d(next(ids), points, {"type": "line_thin"})
+
+    beside = Lanelet(next(ids), line(13), line(7), {"subtype": "road"})
+    first = scene_with_native_map()
+    # Extend the unpublished map before any query caches it.
+    first.map.lanelet_map.add(beside)
+    second = copy(first)
+    second.routes = RouteSequence.from_samples(
+        [RouteData([RouteSegment([beside.id])], timestamp_ns=0)] * len(first.timestamps_ns)
+    )
+    metric = "driving_direction_compliance"
+    config = T4NavSimScorerConfig(device="cpu", metric_names=[metric])
+    prepared = [
+        _prepare_scene(scene, config, torch.device("cpu"), torch.float64, [metric])
+        for scene in (first, second)
+    ]
+    plan = np.column_stack([np.arange(41) * 0.5, np.zeros((41, 2))])
+    plans = torch.from_numpy(np.stack([plan, plan]))
+    values = _components(plans, None, prepared, config, None, [metric], None)
+    # 5 m in a second off the route is the middle score.
+    assert values[metric].tolist() == [1.0, 0.5]
 
 
 def test_map_translation_does_not_lose_float32_detail():
