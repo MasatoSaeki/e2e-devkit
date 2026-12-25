@@ -11,7 +11,10 @@ What users of the devkit will notice in each release, newest first.
   and BLAS library in it follows it.
 - Stopping a `--launch-ranks` run now stops its ranks and their child processes: SIGTERM to the
   launching process used to leave them running and holding their GPUs, and SIGINT to it alone did
-  nothing until they finished. `orchestration/run.json` names the signal in `stopped_by`.
+  nothing until they finished. `orchestration/run.json` names the signal in `stopped_by`. The ranks
+  are no longer in the launching process's process group, so SIGKILL to that group no longer ends
+  them. A script that stops a run this way has to send SIGTERM and wait for the command to end, which
+  takes up to about 10 s.
 - `evaluate-closed-loop` gives a driver that implements `BindsMapResources` the dataset's stored
   Lanelet2 OSM, as `evaluate-scene-open-loop` already did.
 - `pure_pursuit` with `longitudinal: autoware` now adds half the planned acceleration, as Autoware's

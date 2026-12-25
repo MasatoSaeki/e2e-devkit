@@ -50,7 +50,7 @@ RANK_RECORD_VERSION = 2
 # What a terminal or a scheduler sends to end a run. The ranks have process groups of their own,
 # so these reach only the launcher.
 _STOP_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
-_STOP_GRACE_S = 10.0  # between SIGTERM and SIGKILL, for the ranks of a stopped run
+_STOP_GRACE_S = 10.0  # from the signal to SIGKILL, for the ranks of a stopped run
 
 
 @dataclass(frozen=True)
@@ -209,10 +209,10 @@ def _signal_group(process: subprocess.Popen, number: int) -> bool:
     return True
 
 
-def _stop_groups(processes: Sequence[subprocess.Popen]) -> None:
-    """End each process group: SIGTERM, then SIGKILL for what still runs after `_STOP_GRACE_S`."""
+def _stop_groups(processes: Sequence[subprocess.Popen], number: int) -> None:
+    """End each process group: `number`, then SIGKILL for what still runs after `_STOP_GRACE_S`."""
     for process in processes:
-        _signal_group(process, signal.SIGTERM)
+        _signal_group(process, number)
     deadline = time.monotonic() + _STOP_GRACE_S
     # `poll` reaps an ended rank; its group then lasts only as long as a child of it does.
     while time.monotonic() < deadline and any(
@@ -233,9 +233,10 @@ class LocalDistributedLauncher:
     CPUs. After every rank succeeded, `merge()` runs. Rank logs and the final status are under
     `output_dir/orchestration`.
 
-    Each rank runs in a process group of its own. A SIGHUP, SIGINT, SIGQUIT or SIGTERM ends the
-    groups (the ranks and their children), is named in the status (`stopped_by`), and then goes to
-    the handler the caller had. `run` handles signals, so call it from the main thread.
+    Each rank runs in a process group of its own. A SIGHUP, SIGINT, SIGQUIT or SIGTERM is passed on
+    to the groups (the ranks and their children) and ends them, is named in the status
+    (`stopped_by`), and then goes to the handler the caller had. SIGKILL cannot be passed on: it
+    leaves the ranks running. `run` handles signals, so call it from the main thread.
     """
 
     def __init__(
@@ -375,7 +376,7 @@ class LocalDistributedLauncher:
                 time.sleep(0.05)
         finally:
             if stops or running:  # a signal, or an error of the launcher's own
-                _stop_groups(groups)
+                _stop_groups(groups, stops[0] if stops else signal.SIGTERM)
         for rank, (process, started, clock) in running.items():
             code, name = process.returncode, signal.Signals(stops[0]).name
             error = f"stopped: the launcher got {name}" if code else None

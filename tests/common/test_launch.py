@@ -174,6 +174,7 @@ import pathlib, signal, sys, time
 from e2e_devkit.common import launch
 
 signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell ignores SIGINT
+signal.signal(signal.SIGHUP, signal.SIG_DFL)  # and nohup ignores SIGHUP
 launch._STOP_GRACE_S = 0.2
 run, world_size, rank, ignored = sys.argv[1:]
 if ignored:
@@ -207,9 +208,9 @@ def _launcher(run: Path, world_size: int, rank: str, ignored: str = "") -> subpr
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_stopped_launcher_ends_its_ranks_and_their_children(tmp_path: Path, number):
-    # Each rank has a child and writes both process IDs; rank 0 and its child ignore SIGTERM.
+    # Each rank has a child and writes both process IDs; rank 0 and its child ignore the signal.
     rank = (
-        f"test $RANK = 0 && trap '' TERM; sleep 30 & echo $$ $! > {tmp_path}/new-$RANK;"
+        f"test $RANK = 0 && trap '' HUP INT TERM; sleep 30 & echo $$ $! > {tmp_path}/new-$RANK;"
         f" mv {tmp_path}/new-$RANK {tmp_path}/pids-$RANK; wait"
     )
     launcher, pids = _launcher(tmp_path / "run", 2, rank), []
@@ -227,7 +228,7 @@ def test_a_stopped_launcher_ends_its_ranks_and_their_children(tmp_path: Path, nu
             os.kill(pid, signal.SIGKILL)
     state = json.loads((tmp_path / "run" / "orchestration" / "run.json").read_text())
     assert state["status"] == "failed" and state["stopped_by"] == number.name
-    assert [r["returncode"] for r in state["ranks"]] == [-signal.SIGKILL, -signal.SIGTERM]
+    assert [r["returncode"] for r in state["ranks"]] == [-signal.SIGKILL, -number]
     assert all(number.name in r["error"] for r in state["ranks"])
 
 
