@@ -16,6 +16,12 @@ What users of the devkit will notice in each release, newest first.
   acceleration and braking, so launches lagged and stops were weak: results from earlier versions
   are not comparable. It has the Autoware packages' default parameters: use `autoware_control` to
   simulate a specific vehicle.
+- `pure_pursuit` with `longitudinal: first_step` stands still behind a plan that stands still. It used to
+  drive the few cm between the ego and the plan's first pose again on every replan, so a stopped ego
+  crept on, and one just past the plan's stop sped up. A new plan slower than 0.2 m/s now moves the ego
+  by at most the plan's following step, and a pose behind the ego no longer drives it forwards. Rollouts
+  with stops are not comparable with earlier versions: an ego that stands counts as stalled, and a stop
+  loses its last, partial step, so its braking over 0.5 s reads up to a fifth stronger.
 - Mining's `border_margin_m` defaults to 0 m instead of 0.1 m: a route's road-border offence, and with
   it the pseudo MpD, starts when the ego touches the border, and a repaired label is refused as
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`

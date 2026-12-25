@@ -72,6 +72,18 @@ def _at(plan: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
     return plan.gather(1, step[:, None, None].expand(-1, 1, plan.shape[-1]))[:, 0]
 
 
+def _mean_motion(
+    plan: torch.Tensor, step: torch.Tensor, heading: torch.Tensor, dt: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the mean step along `heading` `(B, 2)` and the mean turn, both `(B,)` per tick, of each plan `(B, N, 4)` over its next second from `step` `(B,)`."""
+    last = plan.shape[1] - 1
+    start, end = step.clamp(max=last), (step + round(1.0 / dt)).clamp(max=last)
+    here, far = _at(plan, start), _at(plan, end)
+    ticks = (end - start).clamp(min=1).to(plan.dtype)
+    forward = ((far[:, :2] - here[:, :2]) * heading).sum(-1) / ticks
+    return forward, turn(here[:, 2:4], far[:, 2:4]) / ticks
+
+
 def _in_front(pose: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
     """Whether `xy` `(B, 2)` lies within 45 deg of the heading of `pose` `(B, 4)`: its forward part above its sideways part."""
     ahead = rotate(xy - pose[:, :2], pose[:, 2:4], inverse=True)
@@ -143,11 +155,7 @@ class PlacedTrackingExecutor:
         own = pose[:, 2:4]
         step = after[:, :2] - placed[:, :2]
         # the plan's mean step over its next second: its first step also holds part of its offset from the ego
-        start = plan_step.clamp(max=last)
-        end = (plan_step + round(1.0 / dt)).clamp(max=last)
-        far = _at(plan, end)
-        ticks = (end - start).clamp(min=1).to(pose.dtype)
-        forward = (((far[:, :2] - placed[:, :2]) * own).sum(-1)) / ticks
+        forward, mean_turn = _mean_motion(plan, plan_step, own, dt)
         previous = history[:, -2] if history.shape[1] > 1 else pose
         moved = (pose[:, :2] - previous[:, :2]).square().sum(-1)
         slow = (moved < slow_m**2) | (forward < slow_m)
@@ -159,8 +167,7 @@ class PlacedTrackingExecutor:
             torch.where(on_plan[:, None], placed[:, :2], pose[:, :2] + step),
         )
         # slow: its own heading turned by the plan's mean turn; else the plan's heading
-        mean_turn = yaw_to_cos_sin(turn(placed[:, 2:4], far[:, 2:4]) / ticks)
-        heading = torch.where(slow[:, None], rotate(own, mean_turn), placed[:, 2:4])
+        heading = torch.where(slow[:, None], rotate(own, yaw_to_cos_sin(mean_turn)), placed[:, 2:4])
         # the ego stays when the mean step is not forward, or the plan's own step lands behind or beside it
         moves = torch.where(slow, forward > 0, on_plan | _in_front(pose, pose[:, :2] + step))
         shift = torch.cat((xy - placed[:, :2], torch.zeros_like(heading)), -1)
@@ -234,10 +241,18 @@ class PurePursuitExecutor:
 
     The length covered is, with `longitudinal="first_step"`, the plan's step to its next pose (a
     plan made earlier is followed at its own pace), reached through a first-order lag of
-    `accel_lag_s` on the acceleration. With `longitudinal="autoware"` it is that of the e2e
-    planner node, Autoware's stop point fixer and PID controller (`sim.batched.longitudinal`), which
-    read the speed `controller_speed_lag_s` late and, with `accel_lag_s`, drive the car through a
-    lagged acceleration. They have their packages' default parameters, not a vehicle's.
+    `accel_lag_s` on the acceleration. The step to a new plan starts at the ego, so it holds the
+    plan's offset from it, a few cm that must not move an ego whose plan stands still:
+
+    - a new plan whose following step is slower than `PlacedTrackingExecutor.slow_mps` moves the ego
+      by at most that step;
+    - a next pose behind the ego moves it by the plan's following step or its mean step over the next
+      second, the shorter, and not at all when that is backwards.
+
+    With `longitudinal="autoware"` the length is that of the e2e planner node, Autoware's stop point
+    fixer and PID controller (`sim.batched.longitudinal`), which read the speed
+    `controller_speed_lag_s` late and, with `accel_lag_s`, drive the car through a lagged
+    acceleration. They have their packages' default parameters, not a vehicle's.
 
     The `"autoware"` longitudinal is a reference executor, not a fast one: one Python
     `AutowareLongitudinal` per row, stepped in a loop over the rows with a host copy of the followed
@@ -344,7 +359,14 @@ class PurePursuitExecutor:
         followed = pose_to_local(ahead, rear[:, None])
         before = _at(plan, (plan_step - 1).clamp(min=0))
         origin = torch.where((plan_step > 0)[:, None], before[:, :2], rear[:, :2])
-        length = torch.linalg.vector_norm(ahead[:, 0, :2] - origin, dim=-1)
+        step, own = ahead[:, 0, :2] - origin, rear[:, 2:4]
+        behind = (step * own).sum(-1) < 0
+        mean, _ = _mean_motion(plan, plan_step, own, dt)
+        length = torch.where(behind, mean.clamp(min=0.0), torch.linalg.vector_norm(step, dim=-1))
+        # the plan's own next step, which does not hold its offset from the ego
+        pace = ((ahead[:, min(1, count - 1), :2] - ahead[:, 0, :2]) * own).sum(-1).clamp(min=0.0)
+        slow = (plan_step == 0) & (pace < PlacedTrackingExecutor.slow_mps * dt)
+        length = torch.where(slow | behind, torch.minimum(length, pace), length)
         if self.longitudinal == "autoware":
             length = self._autoware(followed, dt)
             new_speed = torch.tensor(
