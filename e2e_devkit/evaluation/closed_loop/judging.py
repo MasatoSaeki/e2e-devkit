@@ -22,6 +22,7 @@ that pose.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -324,10 +325,13 @@ def _within_reach(ego: EgoTensors, road: RoadUsers, dt: float) -> list[int]:
 
     The others have no contact and no TTC hit: they stay farther than the ego's speed takes it.
     """
+    fastest = float(ego.speeds.abs().max())
+    if not math.isfinite(fastest):
+        raise ValueError(f"the ego's executed speed must be finite, got {fastest}")
     near = torch.zeros(road.valid.shape[1], dtype=torch.bool)
     for step in ttc_projection_steps(dt):
         now = ego.corners[: max(len(ego.corners) - step, 0), None]
-        travelled = float(ego.speeds.abs().max()) * step * dt
+        travelled = fastest * step * dt
         close = boxes_near(now, road.corners[step:], travelled + TOUCH_SLACK_M)
         near |= (close & road.valid[step:]).any(0)
     return torch.nonzero(near).flatten().tolist()

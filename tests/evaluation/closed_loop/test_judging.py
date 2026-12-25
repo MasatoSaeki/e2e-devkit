@@ -175,6 +175,13 @@ def test_a_car_out_of_reach_changes_no_near_collision_with_a_long_box() -> None:
     assert judge_rollout(results, DT, [None])["ttc_violation"].tolist() == [True]
 
 
+def test_an_ego_speed_that_is_not_finite_is_refused() -> None:
+    results = _rollout(agent_x=80.0, agent_speed=0.0)
+    results["speed"][0, 3] = float("nan")
+    with pytest.raises(ValueError, match="speed must be finite"):
+        judge_rollout(results, DT, [None])
+
+
 CAR = PerceptionLabelV1.CAR
 
 
