@@ -53,6 +53,15 @@ def test_a_timer_records_each_call_of_a_span_and_an_idle_timer_nothing():
     assert idle.spans == {}
 
 
+def test_a_timer_keeps_the_time_of_a_span_that_raises():
+    now = [0.0]
+    timer = StageTimer(True, clock=lambda: now[0])
+    with pytest.raises(RuntimeError), timer.stage("read"):
+        now[0] += 2.0
+        raise RuntimeError("unreadable row")
+    assert timer.spans == {"read": [2.0]}
+
+
 def _threads_and_start_method() -> tuple[int, str]:
     import multiprocessing
 
