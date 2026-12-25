@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import shutil
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import suppress
 from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -223,12 +223,12 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
     root = Path(config.output)
     destination = root / f"rank-{config.rank}"
     _refuse_recorded_output(config, root)
-    recording = (
-        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
-    )
     writer = ResultWriter(destination)
     _remove_stale_outputs(destination, root)
     writer.reset()
+    recording = (
+        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
+    )
     driver: Driver | None = None
     inference_identity: dict[str, Any] | None = None
     records: list[tuple[EvaluationResult, dict[str, Any]]] = []
@@ -385,9 +385,9 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         _write_rank_files(config, destination, summary, source.input)
         return summary
     except BaseException:
-        if recording is not None:
-            with suppress(OSError):
-                recording.root.rmdir()  # only when empty: a recorded case is never removed
+        # Without a recorded case it holds at most the maps of one that failed.
+        if recording is not None and not any(recording.root.glob("cases/*")):
+            shutil.rmtree(recording.root, ignore_errors=True)
         raise
     finally:
         if isinstance(driver, Closes):
