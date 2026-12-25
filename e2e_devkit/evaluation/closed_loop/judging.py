@@ -36,7 +36,7 @@ from e2e_devkit.evaluation.contacts.road_users import EgoTensors, RoadUsers
 from e2e_devkit.evaluation.object_kinds import track_kinds
 from e2e_devkit.geometry.angles import cos_sin_to_yaw
 from e2e_devkit.geometry.arrays import float64
-from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M, box_corners, ego_box
+from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M, box_corners, boxes_near, ego_box
 from e2e_devkit.geometry.polylines import interpolate_at_frames
 from e2e_devkit.geometry.transforms import matrix_points, pose_to_local, to_world
 from e2e_devkit.maps.batch_borders import SAME_LEVEL_GRADE, SAME_LEVEL_M
@@ -45,6 +45,8 @@ from e2e_devkit.vendor.nuplan.actor_state.tracked_objects_types import TrackedOb
 
 TTC_AREA_REACH_M = 30.0
 """Only ticks with a served box this near the ego need the map's area flags for the TTC."""
+TOUCH_SLACK_M = 0.01
+"""Added to the distance within which boxes may touch, well above the rounding of map coordinates."""
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,15 @@ def judge_rollout(
         if built is None:
             continue
         road, speeds, users, valid = built
+        near = _within_reach(ego, road, dt)
+        if not near:
+            continue
+        road, speeds, users, valid = (
+            road.columns(near),
+            speeds[:, near],
+            users[near],
+            valid[:, near],
+        )
         found = episode_contacts(
             None if row is None or layout is None else row.scene,
             ego,
@@ -312,6 +323,20 @@ def judge_rollout(
         "ttc_violation": violation,
         "red_light_violation": red,
     }
+
+
+def _within_reach(ego: EgoTensors, road: RoadUsers, dt: float) -> list[int]:
+    """The columns of ``road`` that may touch the ego, on a tick or along its TTC projection.
+
+    The others have no contact and no TTC hit: they stay farther than the ego's speed takes it.
+    """
+    near = torch.zeros(road.valid.shape[1], dtype=torch.bool)
+    for step in ttc_projection_steps(dt):
+        now = ego.corners[: max(len(ego.corners) - step, 0), None]
+        travelled = float(ego.speeds.abs().max()) * step * dt
+        close = boxes_near(now, road.corners[step:], travelled + TOUCH_SLACK_M)
+        near |= (close & road.valid[step:]).any(0)
+    return torch.nonzero(near).flatten().tolist()
 
 
 def _ttc(
