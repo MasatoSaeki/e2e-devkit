@@ -21,7 +21,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-import numpy as np
 import torch
 
 from e2e_devkit.geometry.angles import wrap_angle, yaw_to_cos_sin
@@ -474,7 +473,6 @@ def simulate_proposals_torch(
 ) -> torch.Tensor:  # [N, T+1, 11]
     """The PDMSimulator loop over tensors; N may span many windows."""
 
-    num_steps = proposal_states.shape[1] - 1
     velocity_profile, curvature_profile = _velocity_curvature_profiles(
         proposal_states[..., :3], config
     )
