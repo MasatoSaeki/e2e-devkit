@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, fields, replace
@@ -33,7 +33,7 @@ from e2e_devkit.evaluation.runtime.scoring_identity import scoring_identity
 
 from . import visualization
 from .pipeline import Loaded, ScenePrefetcher
-from .results import ResultWriter, case_records, stored_results, summarize
+from .results import ResultWriter, case_lines, records_at, stored_results, summarize
 from .runner import InferenceBatch, OpenLoopCase, SceneBatchOpenLoopRunner
 
 if TYPE_CHECKING:
@@ -393,21 +393,22 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
 
     output = Path(config.output)
     expected_fingerprint = config_fingerprint(config)
-    records = []
+    evaluation = EvaluationRunner(aggregation_evaluators(config.evaluators))
+    # Each case's rank directory and line there, with what the reducers read of it. The rest, mostly
+    # diagnostics, is read again one case at a time for the report's details.
+    cases: list[tuple[Path, int, EvaluationResult, dict[str, Any]]] = []
     folders = [output / f"rank-{rank}" for rank in range(config.world_size)]
     summaries = read_rank_records(
         [folder / "summary.json" for folder in folders], run=expected_fingerprint
     )
     for rank, (folder, summary) in enumerate(zip(folders, summaries, strict=True)):
-        saved = case_records(folder)
+        saved = {}
+        for offset, record in case_lines(folder):
+            ((result, metadata),) = stored_results([record], evaluation)
+            saved[result.case_id] = (folder, offset, result, metadata)
         if saved.keys() != set(summary["case_ids"]):
             raise ValueError(f"rank-{rank} case records differ from its summary's cases; rerun it")
-        for case_id in summary["case_ids"]:
-            record = saved[case_id]
-            image = record["logs"].get("visualization_path")
-            if image:
-                record["logs"]["visualization_path"] = str(folder / image)
-            records.append(record)
+        cases += [saved[case_id] for case_id in summary["case_ids"]]
     check_input_coverage(summaries, [item["case_ids"] for item in summaries])
     identities = [item.get("inference_identity") for item in summaries if item["case_ids"]]
     if identities and any(identity != identities[0] for identity in identities):
@@ -416,9 +417,10 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     # devkit, so every rank's scoring identity is the same.
     scoring = next((item["scoring_identity"] for item in summaries if item["case_ids"]), None)
     # Restore source order, independent of the recording/map assignment to ranks.
-    records.sort(key=lambda record: record["metadata"].get("source_index", 0))
-    evaluation = EvaluationRunner(aggregation_evaluators(config.evaluators))
-    report = summarize(stored_results(records, evaluation), evaluation, config.tag_groups)
+    cases.sort(key=lambda case: case[-1].get("source_index", 0))
+    report = summarize(
+        ((result, info) for *_, result, info in cases), evaluation, config.tag_groups
+    )
     report["expected"] = sum(item["expected"] for item in summaries)
     if identities and identities[0] is not None:
         report["inference_identity"] = identities[0]
@@ -426,5 +428,14 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
         report["scoring_identity"] = scoring
     (output / "summary.json").unlink(missing_ok=True)
     (output / "report.json").unlink(missing_ok=True)
-    write_report(output, records, report)
+
+    def records() -> Iterator[dict[str, Any]]:
+        """Each case's full record, with the path of its image."""
+        lines = [(folder, offset) for folder, offset, *_ in cases]
+        for (folder, _), record in zip(lines, records_at(lines), strict=True):
+            if image := record["logs"].get("visualization_path"):
+                record["logs"]["visualization_path"] = str(folder / image)
+            yield record
+
+    write_report(output, records(), report)
     return report
