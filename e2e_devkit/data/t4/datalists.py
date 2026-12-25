@@ -15,6 +15,8 @@ import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import chain
+from numbers import Integral
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -29,6 +31,8 @@ from typing import (
     Tuple,
     TypeVar,
 )
+
+import numpy as np
 
 from e2e_devkit.common.artifact_io import (
     file_sha256,
@@ -786,22 +790,45 @@ def _read_rows(spec: Mapping[str, Any], path: Path) -> Tuple[RowView, List[str]]
     if not isinstance(raw_runs, list):
         raise ValueError(f"{path}: data-list runs must be a JSON array")
 
-    runs: List[List[int]] = []
-    for run in raw_runs:
-        if not isinstance(run, (list, tuple)) or len(run) != 4:
-            raise ValueError(f"{path}: invalid data-list run: {run!r}")
-        try:
-            index = require_int(run[0], "data-list run scene index", minimum=0)
-            start = require_int(run[1], "data-list run start")
-            stop = require_int(run[2], "data-list run stop")
-            step = require_int(run[3], "data-list run step", minimum=1)
-        except ValueError as error:
-            raise ValueError(f"{path}: invalid data-list run {run!r}: {error}") from error
-        if not 0 <= index < len(scenes):
-            raise ValueError(f"{path}: data-list run names scene {index}, outside the scene table")
-        if stop <= start:
-            raise ValueError(f"{path}: invalid data-list run: {run!r}")
-        runs.append([index, start, stop, step])
-
-    scene_idx, centre = expand_runs(runs)
+    table, runs = _run_table(raw_runs, len(scenes), path)
+    scene_idx, centre = expand_runs(table)
     return RowView(scenes, scene_idx, centre, runs=runs), scenes
+
+
+def _run_table(
+    runs: Sequence[Any], n_scenes: int, path: Path
+) -> Tuple[np.ndarray, Sequence[Sequence[int]]]:
+    """The parsed `runs` checked as a whole: an ``[N, 4]`` int64 table, and them as Python ints.
+
+    The checks pass over the runs in C; only a list that fails them is walked run by run, to
+    name the first bad one.
+    """
+    shaped = set(map(type, runs)) <= {list, tuple} and set(map(len, runs)) <= {4}
+    kinds = set(map(type, chain.from_iterable(runs))) if shaped else set()
+    if not shaped or not all(issubclass(kind, Integral) and kind is not bool for kind in kinds):
+        for run in runs:
+            _require_run(run, n_scenes, path)
+    table = np.fromiter(chain.from_iterable(runs), np.int64, 4 * len(runs)).reshape(-1, 4)
+    scene, start, stop, step = table.T
+    bad = (scene < 0) | (scene >= n_scenes) | (stop <= start) | (step < 1)
+    if bad.any():
+        _require_run(runs[int(bad.argmax())], n_scenes, path)
+    # Parsed JSON holds Python ints already; other integers, from a spec built in code, are converted.
+    return table, runs if kinds == {int} else table.tolist()
+
+
+def _require_run(run: Any, n_scenes: int, path: Path) -> None:
+    """Refuse a parsed run that is not ``[scene index, start, stop, step]``."""
+    if not isinstance(run, (list, tuple)) or len(run) != 4:
+        raise ValueError(f"{path}: invalid data-list run: {run!r}")
+    try:
+        index = require_int(run[0], "data-list run scene index", minimum=0)
+        start = require_int(run[1], "data-list run start")
+        stop = require_int(run[2], "data-list run stop")
+        require_int(run[3], "data-list run step", minimum=1)
+    except ValueError as error:
+        raise ValueError(f"{path}: invalid data-list run {run!r}: {error}") from error
+    if not 0 <= index < n_scenes:
+        raise ValueError(f"{path}: data-list run names scene {index}, outside the scene table")
+    if stop <= start:
+        raise ValueError(f"{path}: invalid data-list run: {run!r}")

@@ -20,6 +20,9 @@ What users of the devkit will notice in each release, newest first.
   it the pseudo MpD, starts when the ego touches the border, and a repaired label is refused as
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
+- A large anchor data list loads almost 3 times faster: its runs are checked and expanded as one
+  array instead of one at a time. Iterating over its rows no longer builds lists of every row before
+  the first one.
 
 ## 0.4.0 - 2026-12-23
 

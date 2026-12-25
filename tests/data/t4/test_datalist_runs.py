@@ -179,6 +179,8 @@ class TestOnDisk:
             ([0, 9, 5, 1], "invalid data-list run"),  # descending
             ([3, 0, 5, 1], "outside the scene table"),
             ([0, 0, 5], "invalid data-list run"),
+            ([0, 0, 5.0, 1], "stop must be an integer"),
+            ([0, 0, True, 1], "stop must be an integer"),
         ],
     )
     def test_a_malformed_run_is_refused(self, tmp_path, run, message):
@@ -190,7 +192,7 @@ class TestOnDisk:
                     "version": 2,
                     "root": str(tmp_path),
                     "scenes": [SCENE_A],
-                    "runs": [run],
+                    "runs": [[0, 0, 5, 1], run],  # the first bad run is named, not the first run
                 }
             ),
             encoding="utf-8",
@@ -601,6 +603,31 @@ def test_write_reuses_the_runs_only_when_encoding_would_give_the_same(
     # The writer as it was: always encode every row.
     monkeypatch.setattr(datalists, "is_encoding", lambda *_: False)
     assert new == _written(listing, tmp_path / "old.json")
+
+
+def test_expanding_runs_gives_every_centre_of_every_run_in_order():
+    rng = np.random.default_rng(3)
+    runs = []
+    for _ in range(500):
+        start, step = int(rng.integers(-50, 10_000)), int(rng.integers(1, 12))
+        runs.append([int(rng.integers(0, 7)), start, start + int(rng.integers(1, 60)), step])
+    scene_idx, centre = expand_runs(runs)
+    assert scene_idx.dtype == centre.dtype == np.int32
+    assert list(zip(scene_idx.tolist(), centre.tolist(), strict=True)) == [
+        (scene, row) for scene, start, stop, step in runs for row in range(start, stop, step)
+    ]
+    # Neighbouring runs further apart than int32 holds, and a centre int32 cannot hold.
+    low, high = -(2**31), 2**31 - 1
+    ends = [[0, high, high + 1, 1], [0, low, high, 2**31]]
+    assert expand_runs(ends)[1].tolist() == [high, low, 0]
+    with pytest.raises(OverflowError):
+        expand_runs([[0, high, high + 2, 1]])
+
+
+def test_iterating_rows_crosses_its_blocks_in_order():
+    runs = [[0, 0, 70_000, 1], [1, 5, 70_011, 3]]
+    rows = list(RowView(["a", "b"], *expand_runs(runs), runs=runs))
+    assert rows == [("a", c) for c in range(70_000)] + [("b", c) for c in range(5, 70_011, 3)]
 
 
 def test_a_plain_row_list_still_encodes(tmp_path):

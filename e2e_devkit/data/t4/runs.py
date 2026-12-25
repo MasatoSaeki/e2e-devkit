@@ -131,14 +131,14 @@ def is_encoding(rows: RowView, stride: Optional[int]) -> bool:
     )
 
 
-def expand_runs(runs: Sequence[Sequence[int]]) -> Tuple[np.ndarray, np.ndarray]:
+def expand_runs(runs: Sequence[Sequence[int]] | np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Materialise runs into the flat index arrays a map-style dataset needs.
 
     The arrays are ``int32``: a dataloader holds them for the whole of training, and the same rows
     as Python objects take many times the memory and, being refcounted, are copied into every
     forked worker instead of shared.
 
-    :param runs: ``[scene_index, start, stop, step]`` rows.
+    :param runs: ``[scene_index, start, stop, step]`` rows, or an ``[N, 4]`` integer array of them.
     :return: parallel arrays of scene index and centre row.
     """
     if len(runs) == 0:
@@ -150,11 +150,21 @@ def expand_runs(runs: Sequence[Sequence[int]]) -> Tuple[np.ndarray, np.ndarray]:
     counts = (stop - start + step - 1) // step
     if np.any(counts <= 0):
         raise ValueError("data-list run must cover at least one centre")
-    scene_idx = np.repeat(table[:, 0], counts).astype(np.int32, copy=False)
-    centre = np.concatenate(
-        [np.arange(a, z, s, dtype=np.int32) for a, z, s in zip(start, stop, step, strict=True)]
-    )
+    scene_idx = np.repeat(table[:, 0].astype(np.int32), counts)
+    last = start + (counts - 1) * step
+    limits = np.iinfo(np.int32)
+    if start.min() < limits.min or last.max() > limits.max:
+        raise OverflowError("data-list centres must fit int32")
+    # Neighbouring centres differ by their run's step, except at a run's first row, which jumps
+    # there from the last centre of the run before; the running sum of these is every centre.
+    centre = np.repeat(step.astype(np.int32), counts)
+    centre[np.cumsum(counts) - counts] = start - np.concatenate(([0], last[:-1]))
+    np.cumsum(centre, dtype=np.int32, out=centre)
     return scene_idx, centre
+
+
+#: Rows that iterating a `RowView` turns into Python integers at a time.
+_ITERATED_ROWS = 65536
 
 
 class RowView(Sequence):
@@ -184,7 +194,7 @@ class RowView(Sequence):
         self._scenes = list(scenes)
         self._scene_idx = scene_idx
         self._centre = centre
-        self._runs: Optional[List[List[int]]] = None if runs is None else [list(r) for r in runs]
+        self._runs: Optional[List[List[int]]] = None if runs is None else list(map(list, runs))
 
     def __len__(self) -> int:
         return int(self._centre.shape[0])
@@ -199,10 +209,13 @@ class RowView(Sequence):
 
     def __iter__(self) -> Iterator[Row]:
         scenes = self._scenes
-        for scene_index, centre in zip(
-            self._scene_idx.tolist(), self._centre.tolist(), strict=True
-        ):
-            yield AnchorRef(scenes[scene_index], centre)
+        # In blocks, so that the first row does not wait for Python lists of every row.
+        for first in range(0, len(self), _ITERATED_ROWS):
+            block = slice(first, first + _ITERATED_ROWS)
+            for scene_index, centre in zip(
+                self._scene_idx[block].tolist(), self._centre[block].tolist(), strict=True
+            ):
+                yield AnchorRef(scenes[scene_index], centre)
 
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, RowView):
