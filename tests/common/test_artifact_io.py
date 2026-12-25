@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from e2e_devkit.common.artifact_io import (
     directory_sha256,
     json_value,
     portable_value,
+    published_mode,
     read_csv_rows,
     read_mapping,
     write_bytes_atomic,
@@ -26,6 +28,7 @@ from e2e_devkit.common.artifact_io import (
     write_npz_atomic,
     write_text_atomic,
 )
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.data.t4.sensors.pack_writers import write_lidar_pack
 
 
@@ -249,3 +252,23 @@ def test_atomic_writes_publish_at_664(tmp_path) -> None:
         os.umask(previous)
     for name in ("blob.bin", "list.json", "frames.pack"):
         assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o664, name
+
+
+@pytest.mark.parametrize("mask", [0o002, 0o022, 0o077])
+def test_published_mode_reads_the_umask_without_changing_it(monkeypatch, mask) -> None:
+    """A umask changed even briefly lets another thread create a world-writable file."""
+    previous = os.umask(mask)
+    try:
+        monkeypatch.setattr(os, "umask", lambda _: pytest.fail("the umask was changed"))
+        assert published_mode() == 0o664 & ~mask
+        assert published_mode(0o775) == 0o775 & ~mask
+    finally:
+        monkeypatch.undo()
+        os.umask(previous)
+
+
+def test_published_mode_refuses_a_system_without_proc(monkeypatch) -> None:
+    """Without /proc the publish ends in one line, not a traceback."""
+    monkeypatch.setattr(Path, "read_bytes", lambda _: b"Name:\tpython\n")
+    with pytest.raises(DevkitError, match="/proc/self/status"):
+        published_mode()
