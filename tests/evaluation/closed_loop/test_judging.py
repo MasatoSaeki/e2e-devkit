@@ -165,6 +165,16 @@ def test_a_car_far_away_is_no_contact_and_no_near_collision() -> None:
     assert not out["contact"].any() and not out["ttc_violation"].any()
 
 
+def test_a_car_out_of_reach_changes_no_near_collision_with_a_long_box() -> None:
+    """The car only marks the ticks whose area flags are read; the ego reaches the box, not the car."""
+    results = _rollouts([(26.0, 16.0, 0.0, 0.0), (0.0, 29.0, 0.0, 0.0)], ticks=10)
+    speed = torch.tensor([[25.0, 15.625, 18.75, 21.875, *[25.0] * 6]])
+    results |= {"speed": speed, "agent_size": results["agent_size"].clone()}
+    results["pose"][..., 0] = 2.5 * torch.arange(10)
+    results["agent_size"][:, :, 0] = torch.tensor([32.0, 2.0])
+    assert judge_rollout(results, DT, [None])["ttc_violation"].tolist() == [True]
+
+
 CAR = PerceptionLabelV1.CAR
 
 

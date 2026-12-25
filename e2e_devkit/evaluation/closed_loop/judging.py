@@ -277,22 +277,16 @@ def judge_rollout(
         if built is None:
             continue
         road, speeds, users, valid = built
-        near = _within_reach(ego, road, dt)
-        if not near:
+        reached = _within_reach(ego, road, dt)
+        if not reached:
             continue
-        road, speeds, users, valid = (
-            road.columns(near),
-            speeds[:, near],
-            users[near],
-            valid[:, near],
-        )
         found = episode_contacts(
             None if row is None or layout is None else row.scene,
             ego,
-            road,
+            road.columns(reached),
             interval_s=dt,
-            speeds=speeds if "velocity" in agents else None,
-            obstacles=~users,
+            speeds=speeds[:, reached] if "velocity" in agents else None,
+            obstacles=~users[reached],
             layout=layout,
         )
         hit = torch.nonzero(found.contact).flatten()
@@ -313,7 +307,7 @@ def judge_rollout(
         pick, overlapping = rank.argmin(1), on.any(1)
         overlap_kind[index, :n] = torch.where(overlapping, found.kind[pick].long(), 0)
         overlap_fault[index, :n] = overlapping & found.at_fault[pick]
-        violation[index] = _ttc(ego, road, users, valid, dt, pad, layout)
+        violation[index] = _ttc(ego, road, users, valid, dt, pad, layout, reached)
     return {
         "contact": contact,
         "at_fault": at_fault,
@@ -347,9 +341,19 @@ def _ttc(
     dt: float,
     pad: int,
     layout: LaneLayout | None,
+    reached: Sequence[int],
 ) -> bool:
-    """Whether PDM's time to collision is violated anywhere along the executed ego."""
+    """Whether PDM's time to collision is violated anywhere along the executed ego, by the `reached` columns of ``road``: the others cannot be hit."""
     ticks = len(ego.speeds)
+    # An area fault is read only where a served box can be hit within the lookahead.
+    near = torch.zeros(ticks, dtype=torch.bool)
+    for step in ttc_projection_steps(dt):
+        if step >= ticks:
+            continue
+        end = ticks - step
+        distance = torch.linalg.vector_norm(road.xy[step:] - ego.poses[:end, None, :2], dim=-1)
+        near[:end] |= ((distance < TTC_AREA_REACH_M) & road.valid[step:]).any(-1)
+    road, users, valid = road.columns(reached), users[reached], valid[:, reached]
     corners = torch.nn.functional.pad(road.corners, (0, 0, 0, 0, 0, 0, 0, pad))
     tracks = road.track_tensors()
     tracks = type(tracks)(
@@ -359,14 +363,6 @@ def _ttc(
         velocity=tracks.velocity,
         is_agent_type=tracks.is_agent_type,
     )
-    # An area fault is read only where a served box can be hit within the lookahead.
-    near = torch.zeros(ticks, dtype=torch.bool)
-    for step in ttc_projection_steps(dt):
-        if step >= ticks:
-            continue
-        end = ticks - step
-        distance = torch.linalg.vector_norm(road.xy[step:] - ego.poses[:end, None, :2], dim=-1)
-        near[:end] |= ((distance < TTC_AREA_REACH_M) & road.valid[step:]).any(-1)
     area_fault = near.clone()
     if layout is not None and bool(near.any()):
         rows = torch.nonzero(near).flatten()
