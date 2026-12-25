@@ -1978,13 +1978,27 @@ def test_unused_image_names_cannot_block_recording(tmp_path, monkeypatch):
     assert [case.case_id for case in replay] == list(records) == ["sample-0", "sample-1"]
 
 
-def test_readable_image_names_reject_collisions(tmp_path):
-    """Two cases with one output name and anchor cannot share a visualization name."""
-    info = {"case_id": "opaque-id", "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
-    writer = ResultWriter(tmp_path)
-    assert writer.visualization_path(info).name == "departure_1__3000000000.png"
-    with pytest.raises(ValueError, match="duplicate artifact name"):
-        writer.visualization_path({**info, "case_id": "another-recording"})
+def test_drawn_cases_of_one_name_and_anchor_keep_their_own_pictures(tmp_path):
+    """A taken name gets the case's source index, within a rank and between merged ranks."""
+    from e2e_devkit.evaluation.open_loop.report import write_report
+
+    records = []
+    for rank, indices in enumerate(((0, 1), (2,))):
+        writer = ResultWriter(tmp_path / f"rank-{rank}")
+        for index in indices:
+            info = {"case_id": f"recording-{index}", "source_index": index}
+            image = writer.visualization_path(
+                {**info, "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
+            )
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_text(info["case_id"])
+            logs = {"visualization_path": str(image)}
+            records.append({**info, "metadata": info, "logs": logs, "evaluators": {}})
+    write_report(tmp_path, records, {})
+    images = [record["logs"]["visualization_path"] for record in records]
+    name = "visualization/departure_1__3000000000"
+    assert images == [f"{name}.png", f"{name}__1.png", f"{name}__2.png"]
+    assert [(tmp_path / image).read_text() for image in images] == [r["case_id"] for r in records]
 
 
 def test_merged_report_preserves_evaluator_aggregates_and_diagnostics(tmp_path):

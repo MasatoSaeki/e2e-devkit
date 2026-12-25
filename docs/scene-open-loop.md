@@ -287,7 +287,8 @@ cover exactly its summary's `case_ids`.
 
 PNG names use the policy's `output_name` (or the sample ID) and anchor timestamp,
 for example `departure_1__1787278249083429230.png`. The writer replaces unsafe
-filename characters and rejects conflicting names only among images selected for drawing.
+filename characters. When another drawn case already has the name, the case's `source_index` follows:
+`departure_1__1787278249083429230__17.png`.
 
 After merge, `report.json` retains completion/error counts, evaluator-owned
 aggregates, caller-defined groups and coverage. For example, prediction-error

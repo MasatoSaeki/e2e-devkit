@@ -82,12 +82,15 @@ class ResultWriter:
         self._pending.clear()
 
     def visualization_path(self, info: Mapping[str, Any]) -> Path:
-        """Reserve a PNG name for one case selected for drawing."""
+        """Reserve a PNG name for one case selected for drawing.
+
+        A name that another case has already taken also gets the case's source index.
+        """
         label = info["output_name"] or info["case_id"]
         safe = re.sub(r"[^\w.-]+", "_", label).strip("._")[:120] or "case"
         name = f"{safe}__{info['frame_time_ns']}.png"
         if name in self._images:
-            raise ValueError(f"duplicate artifact name: {name}")
+            name = f"{safe}__{info['frame_time_ns']}__{info['source_index']}.png"
         self._images.add(name)
         return self.directory / "visualization" / name
 

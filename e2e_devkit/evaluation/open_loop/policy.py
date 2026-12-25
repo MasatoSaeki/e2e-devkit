@@ -10,7 +10,8 @@ class CaseOptions:
     """Return value of a configured policy callable receiving SceneMetadata.
 
     ``evaluators=None`` selects all configured evaluators. ``output_name`` is
-    a display prefix; the writer adds the anchor timestamp and checks collisions.
+    a display prefix; the writer adds the anchor timestamp, and the source index when another
+    drawn case has the same name.
     The report's groups come from the configuration's ``tag_groups`` and the span a
     sample is judged over from its ``span_policy``: one hook each.
     """
