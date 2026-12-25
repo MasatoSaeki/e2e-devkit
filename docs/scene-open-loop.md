@@ -476,6 +476,9 @@ merge on both CPU and CUDA. The scorer's `device` is independent of the
 model's: `auto` (the default) means the rank's own device (`cuda:N` on a rank on GPU N,
 the CPU on a CPU rank), an explicit device stays.
 
+As in NAVSIM, every metric judges the simulated drive of a vehicle that follows the plan, not the
+poses of the plan. Ego progress compares it with the simulated drive along the recorded path.
+
 The job loads the union of model and evaluator evidence, including proposal
 route/light requirements. With the default 4-second horizon at 0.1-second
 sampling the scorer needs 40 future rows, and 49 with the time-to-collision metric (its last

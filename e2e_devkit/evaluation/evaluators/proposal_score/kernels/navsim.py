@@ -197,8 +197,12 @@ def score_navsim_batch(
             config,
             dtype,
         )
+        # As in NAVSIM, every metric judges the simulated drives, not the poses they follow.
+        plan = model_states[..., :3]
         if human is None:
             human_states = None
+        else:
+            human = human_states[..., :3]
     else:
         model_states, human_states = None, None
     if simulated is not None and model_states is not None:
@@ -258,15 +262,7 @@ def _build_batch_context(
         and required_metrics.intersection(NAVSIM_COMPONENT_METRICS)
     )
     needs_states = bool(
-        required_metrics.intersection(
-            {
-                "no_at_fault_collisions",
-                "drivable_area_compliance",
-                "time_to_collision_within_bound",
-                "history_comfort",
-            }
-        )
-        or (config.version == "v1" and "history_comfort" in required_metrics)
+        required_metrics.intersection(NAVSIM_COMPONENT_METRICS)
         or (
             "extended_comfort" in required_metrics
             and any(value is not None for value in previous_plans or ())
@@ -927,7 +923,7 @@ def _components(
     metric_names: Collection[str],
     history_comfort: Optional[torch.Tensor],
 ) -> dict[str, torch.Tensor]:
-    """Each metric `(B,)` of the items' plans `(B, T, 3)` with their simulated `states` `(B, T, 11)`, the items scored together."""
+    """Each metric `(B,)` of the items' drives `(B, T, 3)` with their simulated `states` `(B, T, 11)`, the items scored together."""
     required = set(metric_names)
     components: Optional[torch.Tensor] = None
     if required & OBJECT_METRICS:
@@ -1036,7 +1032,7 @@ def _drivable_area(poses: torch.Tensor, prepared: _PreparedScene) -> torch.Tenso
 def _driving_direction(
     poses: torch.Tensor, prepared: Sequence[_PreparedScene], config: Any
 ) -> torch.Tensor:
-    """The driving direction compliance `(B,)` of each item's plan `(B, T, 3)`.
+    """The driving direction compliance `(B,)` of each item's drive `(B, T, 3)`.
 
     It is NaN for an item whose scene has no route lane. The route test is per item (each has its
     own lanes); the rest is one pass over the items that have one.
@@ -1097,7 +1093,7 @@ def _route_coverage(
 def _lane_keeping(
     poses: torch.Tensor, prepared: Sequence[_PreparedScene], config: Any
 ) -> torch.Tensor:
-    """The lane keeping score `(B,)` of each item's plan `(B, T, 3)`.
+    """The lane keeping score `(B,)` of each item's drive `(B, T, 3)`.
 
     It is NaN for an item whose scene has no route centerline. The distances to the route and to
     the intersections are per item (each has its own map); the rest is one pass over the items

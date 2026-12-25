@@ -20,6 +20,9 @@ What users of the devkit will notice in each release, newest first.
   it the pseudo MpD, starts when the ego touches the border, and a repaired label is refused as
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
+- Every metric of `proposal_score` judges the simulated drive that follows the plan, as in NAVSIM.
+  Driving direction, lane keeping, traffic lights and ego progress judged the poses of the plan, so
+  their scores change.
 
 ## 0.4.0 - 2026-12-23
 
