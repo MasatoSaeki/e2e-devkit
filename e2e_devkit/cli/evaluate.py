@@ -29,6 +29,8 @@ def run(args: argparse.Namespace) -> int:
         reader = EvaluationRunReader(args.run)
         prefixes = tag_prefixes(settings.pop("tag_groups", ()))
         runner = EvaluationRunner(**settings)
+        if not runner.evaluators:
+            raise ValueError("evaluators are required")
         output.mkdir(parents=True, exist_ok=False)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise CliError(str(error)) from error

@@ -1174,6 +1174,7 @@ def test_invalid_config_allows_retry_in_same_output_directory(tmp_path):
         "{bad: {type: no_such_metric}}",
         "[bad]",
         "{bad: [[type, simulation_health]]}",
+        "{}",
     ):
         config.write_text(f"evaluators: {settings}")
         assert main(args) == 2
