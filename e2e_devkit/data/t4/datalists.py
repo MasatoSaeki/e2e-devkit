@@ -15,7 +15,7 @@ import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -52,7 +52,7 @@ from e2e_devkit.data.t4.constants import (
 from e2e_devkit.data.t4.temporal import TemporalSpec
 
 from .index import RangeIndex, dataset_snapshot
-from .recording import recording_directory
+from .recording import is_dataset_relative, recording_directory
 from .references import RangeRef, Row
 from .runs import RowView, duplicate_row_samples, encode_runs, expand_runs, is_encoding
 
@@ -199,13 +199,6 @@ _HEADER_KEYS = ("format", "dataset_index", "sha256", "n_scenes", "n_rows", "prov
 DEVKIT_RUNTIME_SLOT = "devkit_runtime"
 #: The slot read-time centre thinning records under.
 RESTRIDE_SLOT = "center_stride"
-
-
-def is_safe_scene_path(scene: str) -> bool:
-    """Whether ``scene`` is a safe repository-relative scene path."""
-    normalized = str(scene).replace("\\", "/")
-    path = PurePosixPath(normalized)
-    return not path.is_absolute() and ".." not in path.parts
 
 
 #: Resolved content identities of the Dataset's selected Scenes, kept in memory only.
@@ -778,7 +771,7 @@ def _read_rows(spec: Mapping[str, Any], path: Path) -> Tuple[RowView, List[str]]
             scene = require_text(scene, "data-list scene")
         except ValueError as error:
             raise ValueError(f"{path}: invalid data-list scene {scene!r}: {error}") from error
-        if not is_safe_scene_path(scene):
+        if not is_dataset_relative(scene):
             raise ValueError(f"{path}: scene path must be relative and stay below root: {scene!r}")
         scenes.append(scene)
 

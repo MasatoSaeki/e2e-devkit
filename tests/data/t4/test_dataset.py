@@ -608,7 +608,9 @@ def test_windows_and_ranges_share_storage_but_not_visibility(tmp_path):
         source.get_scene(1)
 
 
-@pytest.mark.parametrize("path", ["/tmp/escape.pb", "../escape.pb", "maps/map.pb", "index.json"])
+@pytest.mark.parametrize(
+    "path", ["/tmp/escape.pb", "../escape.pb", "a\\..\\escape.pb", "maps/map.pb", "index.json"]
+)
 def test_scene_path_is_relative_and_cannot_overwrite_resources(tmp_path, path):
     with pytest.raises(ValueError, match="dataset-relative"):
         SceneDatasetWriter(tmp_path, profile={"mode": "window", "grid": {"interval_ns": 1}}).write(
@@ -663,6 +665,21 @@ def test_span_list_lengths_and_reference_reads(tmp_path, lengths):
     index.write_text(index.read_text() + " ")
     with pytest.raises(ValueError, match="index changed"):
         RangeDataList.load(path)
+
+
+@pytest.mark.parametrize("path", ["/tmp/escape.pb", "../escape.pb", "a\\..\\escape.pb"])
+def test_an_index_row_cannot_name_a_path_outside_its_dataset(tmp_path, path):
+    from e2e_devkit.data.t4.index import RangeIndex
+
+    writer = SceneDatasetWriter(tmp_path, profile={"mode": "range", "grid": {"interval_ns": 10}})
+    writer.write(T4Scene(SceneMetadata("lap"), np.array([100, 110]), 0))
+    writer.finish()
+    index = tmp_path / "index.json"
+    content = json.loads(index.read_text())
+    content["samples"][0]["path"] = path
+    index.write_text(json.dumps(content))
+    with pytest.raises(ValueError, match="Scene path must be dataset-relative"):
+        RangeIndex(index)
 
 
 def test_window_profile_validates_every_sample_before_publication(tmp_path):

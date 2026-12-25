@@ -11,11 +11,25 @@ from PIL import Image
 from t4scene import T4Scene
 from t4scene.protobuf import t4_scene_pb2 as pb
 
-from e2e_devkit.data.t4.recording import SensorResources, read_recording
+from e2e_devkit.data.t4.recording import SensorResources, is_dataset_relative, read_recording
 from e2e_devkit.data.t4.source import SceneSource
 from e2e_devkit.data.t4.stored import SensorRequest, StoredScene
 from e2e_devkit.data.t4.writer import SceneDatasetWriter, recording_entry, write_recording_index
 from tests.fixtures.scene import make_scene
+
+
+@pytest.mark.parametrize(
+    ("path", "inside"),
+    [("a/b.pb", True), ("/a/b.pb", False), ("a/../../b.pb", False), ("a\\..\\b.pb", False)],
+)
+def test_a_dataset_relative_path_stays_under_its_root(path, inside):
+    assert is_dataset_relative(path) is inside
+
+
+@pytest.mark.parametrize("recording_id", ["/drive", "../drive", "a\\..\\drive", "."])
+def test_a_recording_id_stays_inside_its_dataset(recording_id):
+    with pytest.raises(ValueError, match="dataset-relative"):
+        SensorResources(recording_id, None, 0)
 
 
 def test_recording_without_identity_does_not_infer_a_storage_root(tmp_path):

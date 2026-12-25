@@ -11,6 +11,10 @@ What users of the devkit will notice in each release, newest first.
   and BLAS library in it follows it.
 - `evaluate-closed-loop` gives a driver that implements `BindsMapResources` the dataset's stored
   Lanelet2 OSM, as `evaluate-scene-open-loop` already did.
+- A recording ID, a dataset index's Scene path and manifest path, and a path given to the Scene
+  writer are refused when they contain `..` behind a backslash, as a data list's scene paths
+  already were. `is_safe_scene_path` is removed from `e2e_devkit.data.t4.datalists`; use
+  `e2e_devkit.data.t4.recording.is_dataset_relative`.
 - `pure_pursuit` with `longitudinal: autoware` now adds half the planned acceleration, as Autoware's
   longitudinal controller does with the node's trajectory. It used to command about half the
   acceleration and braking, so launches lagged and stops were weak: results from earlier versions
