@@ -610,6 +610,9 @@ def _dense_poses(plans: Sequence[PlanningOutput], config: Any) -> np.ndarray:
             np.stack([to_numpy(plans[index].poses[0]) for index in indices]).astype(np.float64)
         )
         values[indices, 1:] = resample_poses(poses, source_ns, count, interval_ns).numpy()
+    # NaN compares false with every threshold, so the metrics would pass it.
+    if not np.isfinite(values).all():
+        raise ValueError(f"plan poses must be finite over the {config.horizon_s:g}s of PDM scoring")
     return values
 
 
