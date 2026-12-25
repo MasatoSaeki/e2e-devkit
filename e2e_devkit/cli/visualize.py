@@ -199,6 +199,7 @@ def _front_image(
 
     A row without a recorded camera gets an empty `camera` entry.
     """
+    from e2e_devkit.data.plans import plan_horizon_ns
     from e2e_devkit.evaluation.evaluators.trajectory.error import (
         FDE_HORIZON_S,
         final_displacement_error,
@@ -211,9 +212,12 @@ def _front_image(
     scene.cameras = cameras
     captions = {}
     for label, plan in predictions.items():
-        error = None if plan is None else final_displacement_error(scene, plan)
+        if plan is None:
+            continue
+        horizon_s = min(FDE_HORIZON_S, ns_to_s(plan_horizon_ns(plan)))
+        error = final_displacement_error(scene, plan, horizon_s)
         if error is not None:
-            captions[label] = f"{label}   FDE@{FDE_HORIZON_S:g}s {error:.2f}m"
+            captions[label] = f"{label}   FDE@{horizon_s:g}s {error:.2f}m"
     return front_frame(
         scene,
         predictions,

@@ -348,6 +348,22 @@ def test_visualize_cli_writes_a_front_frame(tmp_path, monkeypatch):
         assert image.size == (560, 240)
 
 
+@pytest.mark.parametrize("seconds", [2, 4])
+def test_the_front_caption_names_the_time_its_error_is_read_at(monkeypatch, seconds):
+    """A plan that ends before the default 4 s is measured, and captioned, at its last pose."""
+    from e2e_devkit.cli import visualize
+
+    captions = {}
+    monkeypatch.setattr(
+        "e2e_devkit.viz.render.views.front_frame",
+        lambda *args, **options: captions.update(options["captions"]),
+    )
+    scene = video_scene()
+    plan = window_plan(_plans(scene, lateral_offset=1.0, num_poses=seconds * 10), scene)
+    visualize._front_image(scene, {"model": plan}, "CAM_FRONT_WIDE", (64, 48), 96, 40.0)
+    assert captions == {"model": f"model   FDE@{seconds}s 1.00m"}
+
+
 def _tilted_display_list(tmp_path):
     """A list over a recording whose ego drives on a slope: 21 m up, pitched 2.4 degrees."""
     from dataclasses import replace
