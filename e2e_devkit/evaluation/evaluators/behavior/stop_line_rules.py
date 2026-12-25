@@ -87,7 +87,7 @@ def evaluate_stop_line(
     require_float(
         deceleration, "stop_line stopping_deceleration_mps2", minimum=0.0, inclusive=False
     )
-    tolerance = float(parameters.get("stop_line_tolerance_m", 0.0))
+    tolerance = float(parameters["stop_line_tolerance_m"])
     require_float(tolerance, "stop_line stop_line_tolerance_m", minimum=0.0)
     if ego_trajs.ndim != 3 or ego_trajs.shape[-1] < 4:
         raise ValueError(f"ego_trajs must have shape (N, T, D>=4), got {tuple(ego_trajs.shape)}")

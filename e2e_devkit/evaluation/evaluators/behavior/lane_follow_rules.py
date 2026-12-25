@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 import torch
 
+from e2e_devkit.evaluation.defaults import DEFAULT_HORIZON_S
 from e2e_devkit.evaluation.evaluators.behavior.metrics import (
     MetricEvaluation,
     judged_steps,
@@ -45,7 +46,7 @@ LINE_TYPE_ROAD_BORDER = LINE_TYPES.index("road_border")
 PAINTED_LINE_TYPES = frozenset({LINE_TYPE_LINE_THICK, LINE_TYPE_LINE_THIN, LINE_TYPE_ROAD_BORDER})
 NO_LINE = -1
 DEFAULT_PARAMETERS = {
-    "horizon_s": 8.0,
+    "horizon_s": DEFAULT_HORIZON_S,
     "centre_tolerance_m": 0.05,
     "tyre_inset_m": 0.10,
     "line_half_width_m": 0.075,
@@ -436,14 +437,13 @@ def evaluate_lane_follow(
     The box centre stays on the route lanes and the tyres stay off their painted lines (see the
     module docstring).
     """
-    p = {**DEFAULT_PARAMETERS, **parameters}
     if ego_trajs.ndim != 3 or ego_trajs.shape[-1] < 4:
         raise ValueError("lane_follow needs predicted poses (N, T, 4) [x, y, cos, sin]")
     step_s = step_seconds(data)
     steps = judged_steps(
-        ego_trajs, spans, float(p["horizon_s"]), step_s=step_s, label="lane_follow"
+        ego_trajs, spans, float(parameters["horizon_s"]), step_s=step_s, label="lane_follow"
     )
-    result = lane_keeping(ego_trajs, data, steps, p, step_s)
+    result = lane_keeping(ego_trajs, data, steps, parameters, step_s)
     result.pop("line_depth_steps_m")  # per step, not a per-sample detail
     result |= span_details(steps, ego_trajs, step_s=step_s)
     passed = result.pop("passed")

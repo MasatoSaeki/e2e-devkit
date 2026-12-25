@@ -208,12 +208,8 @@ def evaluate_arrival(
     spans: torch.Tensor | None = None,
 ) -> MetricEvaluation:
     """Arrival success: the prediction at the recorded future's last recorded step, no later than a sample's judged span (else `horizon_s` when set, else the whole prediction), lies within `position_tolerance_m` and `heading_tolerance_deg` of it."""
-    position_tolerance_m = float(
-        parameters.get("position_tolerance_m", DEFAULT_POSITION_TOLERANCE_M)
-    )
-    heading_tolerance_deg = float(
-        parameters.get("heading_tolerance_deg", DEFAULT_HEADING_TOLERANCE_DEG)
-    )
+    position_tolerance_m = float(parameters["position_tolerance_m"])
+    heading_tolerance_deg = float(parameters["heading_tolerance_deg"])
     require_float(position_tolerance_m, "arrival position_tolerance_m", minimum=0.0)
     require_float(heading_tolerance_deg, "arrival heading_tolerance_deg", minimum=0.0)
     ego_trajs, gt_future, arrival_index = arrival_inputs(ego_trajs, data)
