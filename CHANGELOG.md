@@ -9,6 +9,8 @@ What users of the devkit will notice in each release, newest first.
   the thread count of the `autoware_control` controllers, is still the rank's equal share. Such a
   rank also starts with `OMP_NUM_THREADS` set to that share, unless you set it yourself; every OpenMP
   and BLAS library in it follows it.
+- `trajectory_hit` refuses a plan whose interval is not the Scene's, as `prediction_error` does. It
+  used to score such a plan between its poses. A Driver returns plans on the Scene's interval.
 - `evaluate-closed-loop` gives a driver that implements `BindsMapResources` the dataset's stored
   Lanelet2 OSM, as `evaluate-scene-open-loop` already did.
 - `pure_pursuit` with `longitudinal: autoware` now adds half the planned acceleration, as Autoware's

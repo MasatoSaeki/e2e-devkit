@@ -5,7 +5,7 @@ import pytest
 from t4scene import PlanningOutput, SceneMetadata, T4Scene
 from t4scene.data.ego import EgoSequence
 
-from e2e_devkit.common.timestamps import interval_to_ns, ns_to_s
+from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.data.plans import future_plans, plan_horizon_ns, validate_scene_sampling
 from e2e_devkit.evaluation.base.evaluator import EvaluatorInput, EvaluatorResult
 from e2e_devkit.evaluation.evaluators.builders import build_evaluators
@@ -172,6 +172,18 @@ def test_a_batch_scores_each_case_as_it_would_alone(evaluator):
                 np.testing.assert_array_equal(together.diagnostics[name][key], value)
 
 
+@pytest.mark.parametrize(
+    "evaluator", [TrajectoryHitEvaluator(), PredictionErrorEvaluator(horizon_s=5.0)]
+)
+def test_a_plan_on_another_time_grid_than_the_scene_is_refused(evaluator):
+    """A plan every 0.4 s has no pose at 3 s; it is not scored between its poses at 2.8 s and 3.2 s."""
+    recorded = scene(5.0)
+    along = 5.0 * 0.4 * np.arange(1, 14)
+    coarse = ego_plan(plan_of(np.column_stack((along, np.zeros((13, 2)))), 0.4), recorded)
+    with pytest.raises(ValueError, match="prediction sampling interval must match"):
+        evaluator.evaluate(EvaluatorInput(planning_scene=recorded, planner_output=coarse))
+
+
 # The per-case evaluators the batched ones replaced, to prove the batch identical.
 
 
@@ -282,16 +294,15 @@ def _old_prediction_error_batch(evaluator, inputs):
     return results
 
 
-def _ragged_cases(seed, *, count=14, same_interval=False, unknown=True):
-    """Cases of ragged speeds, headings, candidate counts, plan lengths, intervals and dtypes."""
+def _ragged_cases(seed, *, count=14, unknown=True):
+    """Cases of ragged speeds, headings, candidate counts, plan lengths and dtypes."""
     rng = np.random.default_rng(seed)
     cases = []
     for case in range(count):
         speed = float(rng.uniform(0.0, 14.0))
         recorded = scene(speed, float(rng.uniform(-3.0, 3.0)), history=int(rng.integers(1, 4)))
-        interval = 0.1 if same_interval else float(rng.choice([0.05, 0.1, 0.2]))
-        steps = round(float(rng.uniform(5.2, 9.0)) / interval)  # 5.2 to 9 s
-        along = speed * np.arange(1, steps + 1) * interval
+        steps = int(rng.integers(52, 91))  # 5.2 to 9 s
+        along = speed * np.arange(1, steps + 1) * 0.1
         base = np.column_stack(
             (along, np.zeros(steps), np.cumsum(rng.normal(scale=0.05, size=steps)))
         )
@@ -300,7 +311,7 @@ def _ragged_cases(seed, *, count=14, same_interval=False, unknown=True):
             poses = poses.astype(np.float32)
         if unknown and case == 5:
             poses[0, 20:25, :2] = np.nan  # a plan with unknown positions
-        output = ego_plan(PlanningOutput(0, interval_to_ns(interval), poses), recorded)
+        output = ego_plan(PlanningOutput(0, STEP_NS, poses), recorded)
         cases.append(EvaluatorInput(planning_scene=recorded, planner_output=output))
     return cases
 
@@ -343,7 +354,7 @@ def test_a_hit_batch_matches_the_per_case_evaluator(seed, settings):
 def test_a_hit_batch_of_nothing_is_nothing_and_errors_are_the_same():
     evaluator = TrajectoryHitEvaluator()
     assert evaluator.evaluate_batch([]) == _old_hit_batch(evaluator, []) == []
-    cases = _ragged_cases(2, count=6, same_interval=True)
+    cases = _ragged_cases(2, count=6)
     recorded = scene(5.0)
     for bad in (
         [*cases, EvaluatorInput(planning_scene=recorded)],
@@ -366,7 +377,7 @@ def test_a_hit_batch_of_nothing_is_nothing_and_errors_are_the_same():
 @pytest.mark.parametrize("seed", range(5))
 def test_a_prediction_error_batch_matches_the_per_case_evaluator(seed):
     evaluator = PredictionErrorEvaluator(horizon_s=5.0)
-    cases = _ragged_cases(seed, same_interval=True, unknown=False)
+    cases = _ragged_cases(seed, unknown=False)
     assert len(cases) > 4
     _assert_same_results(
         evaluator.evaluate_batch(cases), _old_prediction_error_batch(evaluator, cases)
@@ -376,8 +387,8 @@ def test_a_prediction_error_batch_matches_the_per_case_evaluator(seed):
 def test_prediction_error_errors_and_empty_batches_are_the_same():
     evaluator = PredictionErrorEvaluator(horizon_s=5.0)
     assert evaluator.evaluate_batch([]) == _old_prediction_error_batch(evaluator, []) == []
-    cases = _ragged_cases(4, count=6, same_interval=True, unknown=False)
-    unknown = _ragged_cases(4, count=6, same_interval=True)[5:]
+    cases = _ragged_cases(4, count=6, unknown=False)
+    unknown = _ragged_cases(4, count=6)[5:]
     recorded = scene(5.0)
     short = EvaluatorInput(planning_scene=recorded, planner_output=plan(recorded, 5.0, count=40))
     off_grid = EvaluatorInput(

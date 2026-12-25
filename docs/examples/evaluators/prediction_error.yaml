@@ -8,8 +8,9 @@ evaluators:
     # number of interval_s. Prediction and reference must cover it fully.
     horizon_s: 8.0
     # Seconds between comparison poses, positive finite; default 0.1.
-    # Must match the Scene sampling grid. Predictions are resampled onto it;
-    # this setting does not change how a Source constructs its Scene window.
+    # Must match the Scene sampling grid. A prediction whose own interval is not
+    # the Scene's is refused; this setting does not change how a Source
+    # constructs its Scene window.
     interval_s: 0.1
     # Positive finite metres; default 2.0. Final displacement error strictly
     # greater than this yields miss_rate=1, otherwise 0. Does not affect ADE/FDE.
