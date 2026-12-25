@@ -177,7 +177,6 @@ class MapQueries:
         *,
         height: float | None = None,
         level: tuple[float, float] | None = None,
-        _signal_cache: dict[int, Any] | None = None,
     ) -> bool | None:
         """Front crosses a red stop line in its lane's direction; None if unresolved.
 
@@ -198,7 +197,6 @@ class MapQueries:
             lambda _: lights,
             heights=None if height is None else np.array([height]),
             level=level,
-            signal_caches={0: {} if _signal_cache is None else _signal_cache},
         )[0]
 
     def red_light_crossings(
@@ -210,16 +208,14 @@ class MapQueries:
         *,
         heights: np.ndarray | None = None,
         level: tuple[float, float] | None = None,
-        signal_caches: dict[Hashable, dict[int, Any]] | None = None,
     ) -> list[bool | None]:
         """Return `red_light_crossing` of every segment from `previous` to `current` `(N, 2)`, as a list.
 
         One query of the stop lines serves all segments; the stop lines each crosses are read one by one.
 
-        `served[i]` keys the signals of segment `i`: `lights_at(served[i])` gives its lights
-        and `signal_caches[served[i]]` (a dict, filled here) the lanes' signals read from them,
-        shared by the segments with one key. `heights` `(N,)` are the fronts' heights in the map's
-        axes, NaN where unknown (no level test there), with `level`.
+        `served[i]` keys the signals of segment `i`: `lights_at(served[i])` gives its lights. The
+        segments with one key share the lanes' signals read from them. `heights` `(N,)` are the
+        fronts' heights in the map's axes, NaN where unknown (no level test there), with `level`.
         """
         if (heights is None) != (level is None):
             raise ValueError("the heights of a level test and its thresholds go together")
@@ -240,7 +236,7 @@ class MapQueries:
         found: dict[int, list[int]] = {}
         for cut, stop in zip(live[cuts].tolist(), stops.tolist(), strict=True):
             found.setdefault(cut, []).append(stop)
-        signal_caches = {} if signal_caches is None else signal_caches
+        signals: dict[Hashable, dict[int, Any]] = {}
         for tick, indices in found.items():
             key = served[tick]
             height = (
@@ -254,7 +250,7 @@ class MapQueries:
                 partial(lights_at, key),
                 height,
                 level,
-                signal_caches.setdefault(key, {}),
+                signals.setdefault(key, {}),
             )
         return results
 
@@ -363,14 +359,13 @@ def traffic_light_compliance(
     xyz = np.column_stack((centre, np.zeros(len(centre))))
     transform = np.linalg.solve(map_to_frame(frame), ego_transform(frame))
     positions = project_points(xyz, transform)
-    observed = False
-    signals: dict[int, Any] = {}  # Only this trajectory call shares the anchor observation.
-    for a, b in zip(positions[:-1], positions[1:], strict=True):
-        violation = queries.red_light_crossing(a, b, frame.traffic_lights, _signal_cache=signals)
-        if violation is True:
-            return 0.0
-        observed |= violation is not None
-    return 1.0 if observed else float("nan")
+    # Every step reads the anchor's lights, so all share one key.
+    crossed = queries.red_light_crossings(
+        positions[:-1], positions[1:], [0] * (len(positions) - 1), lambda _: frame.traffic_lights
+    )
+    if any(crossing is True for crossing in crossed):
+        return 0.0
+    return 1.0 if any(crossing is not None for crossing in crossed) else float("nan")
 
 
 def _front_offset(shape: EgoShape | None) -> float:
