@@ -134,7 +134,7 @@ Output of a run: `segments.jsonl` (one judged row per rollout: collision, road-b
 route blocks, a `contact` block with the at-fault contacts and PDM's time-to-collision verdict, and a `comfort` block with top
 speed, acceleration, yaw rate and stuck), `tdigests.jsonl`, `summary.json`, `failures.csv`, one trace per rollout under `rollouts/driver/`, and
 `run.json` (see [Closed-loop results](#closed-loop-results)). `--launch-ranks N` runs one rank per visible
-GPU and merges them; `--rank` and `--world-size` (or `RANK` and `WORLD_SIZE`) split a run by hand. The pass checks are set by the config's `pass_conditions`
+GPU, or N ranks on the CPU with `--device cpu`, and merges them; `--rank` and `--world-size` (or `RANK` and `WORLD_SIZE`) split a run by hand. The pass checks are set by the config's `pass_conditions`
 (without it, the packaged per-group table [`pass_conditions.yaml`](../e2e_devkit/evaluation/closed_loop/pass_conditions.yaml); a group it does not list is judged on at-fault collision, road border, red light, strong brake, goal reach and snap; a Scene's red lights are judged on the map's stop lines with the served frame's signals).
 Agents are the Scene's box and cylinder annotations; polygons are not agents. Reactive traffic is not simulated.
 

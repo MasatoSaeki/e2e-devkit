@@ -374,7 +374,9 @@ them to scoring, so reuse of a model's buffers cannot change a result. All write
 before a completion summary is published. Background failures propagate to the caller.
 
 `--launch-ranks N` starts one process per GPU (on the CPU with `--device cpu` or without a GPU), each with its own Source, adapter/map
-caches and model. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
+caches and model. `--device` is the driver's: with `--device cpu`, an evaluator with `device: auto` still uses a
+visible GPU, so many ranks may share one. Give it `device: cpu`, or set `CUDA_VISIBLE_DEVICES=-1`, to keep the
+whole run on the CPU. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
 ordered by map so that a rank's recordings share maps and a map is loaded on as few ranks as possible; a
 recording larger than a share stays whole on one rank. Samples from one recording remain together in Source
 order, retaining global indices and case IDs. Workers derive identical assignments from the same Source
@@ -473,8 +475,8 @@ annotated [proposal-score example](examples/evaluators/proposal_score.yaml)
 lists sampling and missing-context options. The CLI YAML integration tests run
 this combination through inference, saved-prediction scoring, persistence and
 merge on both CPU and CUDA. The scorer's `device` is independent of the
-model's: `auto` (the default) means the rank's own device (`cuda:N` on a rank on GPU N,
-the CPU on a CPU rank), an explicit device stays.
+model's: `auto` (the default) means the rank's GPU (`cuda:N` on a rank on GPU N), also
+with `--device cpu`, and the CPU only where no GPU is visible. An explicit device stays.
 
 The job loads the union of model and evaluator evidence, including proposal
 route/light requirements. With the default 4-second horizon at 0.1-second
