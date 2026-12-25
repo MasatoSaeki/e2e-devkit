@@ -4,6 +4,8 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- `measure-latency` refuses a source without Scenes before it builds the driver. It failed with a
+  `ZeroDivisionError`, or wrote a report without timings when `warmup` is 0.
 - With `--launch-ranks`, ranks on one GPU (a GPU listed several times in `CUDA_VISIBLE_DEVICES`) share
   their CPUs, instead of each keeping to its own part of them. `usable_cpus()` in a rank, and with it
   the thread count of the `autoware_control` controllers, is still the rank's equal share. Such a

@@ -86,7 +86,7 @@ def test_another_driver_is_timed_as_one_span():
     )
 
 
-def test_the_command_writes_a_report(tmp_path, monkeypatch):
+def test_the_command_writes_a_report(tmp_path, monkeypatch, capsys):
     import yaml
 
     (tmp_path / "toy_latency.py").write_text(
@@ -94,8 +94,8 @@ def test_the_command_writes_a_report(tmp_path, monkeypatch):
             """
             import time
             class Source:
-                def __init__(self): self.read = []
-                def __len__(self): return 10
+                def __init__(self, scenes=10): self.read, self.scenes = [], scenes
+                def __len__(self): return self.scenes
                 def get_scene(self, index, *, fields): return index
                 def close(self): pass
             from e2e_devkit.drivers.contract import StatelessDriver
@@ -121,6 +121,10 @@ def test_the_command_writes_a_report(tmp_path, monkeypatch):
     assert report["spans"]["drive"]["count"] == 4 and report["spans"]["drive"]["p50_ms"] >= 1
     assert report["inference_identity"]["driver"] == {"factory": "toy_latency:Opaque"}
     assert set(report["devkit"]) == {"commit", "dirty", "version"}
+    config["source"]["kwargs"] = {"scenes": 0}
+    path.write_text(yaml.safe_dump(config))
+    assert main([str(path), "--output", str(output), "--device", "cpu"]) == 2
+    assert "no Scenes to time" in capsys.readouterr().err
     with pytest.raises(ValueError):
         LatencyConfig(source={"factory": "x:y"}, driver={"factory": "x:y"}, output="o", scenes=0)
 
