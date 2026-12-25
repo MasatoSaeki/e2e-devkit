@@ -4,8 +4,6 @@ See the imported numerical function for thresholds and scalar diagnostic fields.
 BehaviorEvaluator documents the metric values and their aggregation.
 """
 
-from functools import partial
-
 from e2e_devkit.data.standstill import STANDSTILL_MPS
 from e2e_devkit.evaluation.defaults import DEFAULT_HORIZON_S
 from e2e_devkit.evaluation.evaluators.behavior.stop_line_rules import evaluate_stop_line
@@ -15,7 +13,7 @@ from .base import BehaviorEvaluator
 
 class StopLineEvaluator(BehaviorEvaluator):
     name = "stop_line"
-    function = staticmethod(partial(evaluate_stop_line, zero_is_padding=False))
+    function = staticmethod(evaluate_stop_line)
     defaults = {
         "horizon_s": DEFAULT_HORIZON_S,
         "stopping_deceleration_mps2": 1.0,

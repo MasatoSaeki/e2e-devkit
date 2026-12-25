@@ -16,7 +16,6 @@ from e2e_devkit.evaluation.evaluators.behavior.metrics import (
 from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import (
     RouteChain,
     chain_positions,
-    point_mask,
     route_chain,
     step_speeds,
     sustained_stops,
@@ -31,11 +30,7 @@ VERTEX_TOLERANCE = 1e-9
 
 
 def stop_line_positions(
-    stop_lines: torch.Tensor,
-    chain: RouteChain,
-    ego_s: torch.Tensor,
-    *,
-    zero_is_padding: bool = True,
+    stop_lines: torch.Tensor, chain: RouteChain, ego_s: torch.Tensor
 ) -> torch.Tensor:
     """The arc length `(B,)` along each sample's chain of the nearest stop-line crossing beyond `ego_s` `(B,)`.
 
@@ -45,7 +40,7 @@ def stop_line_positions(
     batch, lines, width = points.shape[:3]
     if lines == 0 or width < 2 or chain.kept.shape[-1] == 0:
         return points.new_full((batch,), math.nan)
-    points, counts = compact_rows(points, point_mask(points, zero_is_padding=zero_is_padding))
+    points, counts = compact_rows(points, torch.isfinite(points).all(dim=-1))
     real = (torch.arange(width - 1, device=points.device) < (counts - 1)[..., None]).reshape(
         batch, 1, -1
     )
@@ -70,7 +65,6 @@ def evaluate_stop_line(
     data: dict[str, torch.Tensor],
     parameters: dict,
     *,
-    zero_is_padding: bool = True,
     spans: torch.Tensor | None = None,
 ) -> MetricEvaluation:
     """Stop-line success over `horizon_s`, or a sample's judged span.
@@ -101,12 +95,10 @@ def evaluate_stop_line(
     stopped, _, _ = sustained_stops((speed <= float(parameters["standstill_mps"])) & inside, step_s)
     end_speed = speed.gather(-1, last)[:, 0]
 
-    chain = route_chain(
-        data["route_lanes"], data.get("route_lane_valid"), zero_is_padding=zero_is_padding
-    )
+    chain = route_chain(data["route_lanes"])
     rows = chain.found.shape[0]
     ego_s = chain_positions(chain, trajectory.new_zeros(rows, 1, 2), extend_ends=True)[:, 0]
-    line_s = stop_line_positions(data["stop_lines"], chain, ego_s, zero_is_padding=zero_is_padding)
+    line_s = stop_line_positions(data["stop_lines"], chain, ego_s)
     heading = trajectory[..., 2:4] / torch.linalg.vector_norm(
         trajectory[..., 2:4], dim=-1, keepdim=True
     ).clamp(min=1e-6)
