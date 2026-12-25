@@ -931,6 +931,28 @@ def test_a_built_catalog_partitions_boxes_by_the_scenes_source(tmp_path):
         assert opened.sql("SELECT count(*) FROM agent_box WHERE track_id IS NULL")[0][0] == 0
 
 
+def test_a_scene_that_fails_partway_leaves_its_path_and_error_only(tmp_path, monkeypatch):
+    from e2e_devkit.database.catalog import scan
+
+    def fail(*_):  # the last reader of a scan, after the frames and cameras are read
+        raise ValueError("cannot read the boxes")
+
+    monkeypatch.setattr(scan, "_box_rows", fail)
+    make_scene(tmp_path / "root")
+    manifest = build(tmp_path / "root", tmp_path / "catalog")
+    assert {name for name, count in manifest["rows"].items() if count} == {"scene"}
+    with open_catalog(tmp_path / "catalog") as opened:
+        row = opened.rows("SELECT readable, vehicle_id, n_frames, error FROM scene")
+    assert row == [
+        {
+            "readable": False,
+            "vehicle_id": None,
+            "n_frames": None,
+            "error": "ValueError: cannot read the boxes",
+        }
+    ]
+
+
 def test_a_scene_whose_index_states_no_digest_is_unreadable_not_unidentified(tmp_path):
     import json
 

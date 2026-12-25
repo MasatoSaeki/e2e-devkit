@@ -3,8 +3,8 @@
 A scene is a directory holding ``t4scene/manifest.json``; everything the catalog stores
 about it is read from its Scene (``scene.pb``) and its index.
 
-:func:`scan_scene` never raises: a scene it cannot open comes back ``readable = 0``
-with ``error`` set, which is a row a curation query can find, and the build goes on.
+:func:`scan_scene` never raises: a scene it cannot read comes back as its path with
+``readable = 0`` and ``error`` set, which is a row a curation query can find, and the build goes on.
 A build fills a staging directory beside the target and
 :func:`~e2e_devkit.database.catalog.publish.publish` swaps a symlink over it,
 so a reader never sees half of a build.
@@ -501,9 +501,9 @@ def scan_scene(
 
     Pure and picklable: this runs in a worker process and returns plain Python. It reads
     the stored Scene's public fields (:class:`~e2e_devkit.data.t4.stored.StoredScene`);
-    no image and no LiDAR sweep is decoded. A scene that cannot be opened comes back
-    ``readable = 0`` with ``error`` naming the exception: a row a query can find, not a
-    build that dies partway.
+    no image and no LiDAR sweep is decoded. A scene that cannot be read comes back as its
+    path with ``readable = 0`` and ``error`` naming the exception, and nothing else: a row
+    a query can find, not a build that dies partway.
 
     :param with_sync: also measure each camera's capture time against its sweep.
     :param boxes: ``human``, ``all`` or ``none`` (:data:`BOX_SCOPES`).
@@ -514,6 +514,8 @@ def scan_scene(
         _fill_scene(scene, scene_dir, with_sync=with_sync, boxes=boxes)
         scene["readable"] = 1
     except Exception as error:
+        # Start over: what was read before the error must not reach the tables.
+        scene = _blank_scene(scene["scene_dir"])
         scene["error"] = f"{type(error).__name__}: {error}"
     return scene
 
