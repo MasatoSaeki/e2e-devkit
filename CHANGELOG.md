@@ -20,6 +20,9 @@ What users of the devkit will notice in each release, newest first.
   it the pseudo MpD, starts when the ego touches the border, and a repaired label is refused as
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
+- The closed loop and the ego shift read road borders at their recorded height. They read them at
+  height 0, which moved the borders sideways when a map is registered to its Scene with roll or
+  pitch. Results change only for such Scenes, and they now need a map with observed elevation.
 
 ## 0.4.0 - 2026-12-23
 
