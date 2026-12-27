@@ -22,7 +22,9 @@ What users of the devkit will notice in each release, newest first.
   now counts as within the margin.
 - `proposal_score` with `version: v2` projects time to collision only from the poses whose projection
   ends within the horizon, as NAVSIM v2 does. A plan can no longer fail for a road user it would reach
-  after the horizon, and the Scene needs 40 future rows instead of 49. `version: v1` is unchanged.
+  after the horizon. It can also lose the exemption of the human penalty filter, when the recorded
+  drive failed only for such a road user. The Scene needs 40 future rows instead of 49.
+  `version: v1` is unchanged.
 
 ## 0.4.0 - 2026-12-23
 

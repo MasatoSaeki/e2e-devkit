@@ -213,14 +213,15 @@ class TestVersionsOnARealWindow:
         assert result.values["drivable_area_compliance"] == pytest.approx(1.0)
 
     def test_the_versions_share_the_components_once_the_filter_is_held_fixed(self, scene):
-        """The component metrics are one implementation; two things move them.
+        """The component metrics are one implementation; three things move them.
 
         A version flag inside a metric would be a leak, so this pins that there
-        is none -- but only after neutralising the two differences that are
+        is none -- but only after neutralising the three differences that are
         deliberate: v2's human-penalty filter, which rewrites component values
-        rather than the aggregation, and ``history_comfort``, which v1 reduces
-        over the plan alone.  With the filter off on both, every remaining
-        component must match exactly.
+        rather than the aggregation, ``history_comfort``, which v1 reduces
+        over the plan alone, and ``time_to_collision_within_bound``, which v2
+        projects only to the horizon.  With the filter off on both, every
+        remaining component must match exactly.
         """
         plan = _plan(scene)
         v1 = T4NavSimScorer(T4NavSimScorerConfig(version="v1", device="cpu")).score(plan, scene)
@@ -228,7 +229,8 @@ class TestVersionsOnARealWindow:
             T4NavSimScorerConfig(version="v2", device="cpu", human_penalty_filter=False)
         ).score(plan, scene)
 
-        shared = (set(v1.values) & set(v2.values)) - {"score", "history_comfort"}
+        moved = {"score", "history_comfort", "time_to_collision_within_bound"}
+        shared = (set(v1.values) & set(v2.values)) - moved
         assert shared, "the versions should share the component metrics"
         for name in sorted(shared):
             assert v1.values[name] == pytest.approx(v2.values[name]), name

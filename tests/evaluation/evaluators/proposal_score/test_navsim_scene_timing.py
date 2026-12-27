@@ -293,6 +293,42 @@ def test_v2_ttc_projects_only_to_the_horizon(version, expected):
     assert values["time_to_collision_within_bound"] == expected
 
 
+def _v2_ttc(plan, scene, **config):
+    """The time to collision of `plan` alone, without the human filter."""
+    config = T4NavSimScorerConfig(
+        device="cpu",
+        version="v2",
+        metric_names=["time_to_collision_within_bound"],
+        human_penalty_filter=False,
+        **config,
+    )
+    return T4NavSimScorer(config).score(plan, scene).values["time_to_collision_within_bound"]
+
+
+def test_v2_ttc_judges_the_last_pose_whose_projection_ends_at_the_horizon():
+    """The car is there on the last row of the horizon only, which the projection from pose 31 alone reads."""
+    scene = scene_with_native_map()
+    frames = [scene_boxes(np.zeros((0, 9)), np.zeros(0, dtype=int))] * len(scene.timestamps_ns)
+    # At 5 m/s the ego's front is at 18.5 m at pose 31 and would pass the car's rear, at 21.8 m,
+    # within 0.9 s. It brakes from there and stays behind it.
+    frames[scene.current_index + 40] = scene_boxes(
+        np.array([[23.8, 0, 0, 2, 4, 1, 0, 0, 0]]), np.array([0])
+    )
+    scene.annotations = ObjectSequence.from_frames(frames)
+    t = np.arange(1, 41) * 0.1
+    braking = np.clip(t - 3.1, 0, 5 / 3.5)
+    x = 5 * np.minimum(t, 3.1) + 5 * braking - 3.5 / 2 * braking**2
+    assert _v2_ttc(plan_of(np.column_stack((x, np.zeros((40, 2))))), scene) == 0.0
+
+
+def test_v2_ttc_is_unavailable_over_a_horizon_shorter_than_its_projection():
+    scene = scene_with_native_map()
+    empty = scene_boxes(np.zeros((0, 9)), np.zeros(0, dtype=int))
+    scene.annotations = ObjectSequence.from_frames([empty] * len(scene.timestamps_ns))
+    drive = plan_of(np.column_stack((np.arange(1, 9) * 0.5, np.zeros((8, 2)))))
+    assert np.isnan(_v2_ttc(drive, scene, horizon_s=0.8))
+
+
 def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
     from e2e_devkit.evaluation.evaluators.proposal_score.evaluator import ProposalScoreEvaluator
 
