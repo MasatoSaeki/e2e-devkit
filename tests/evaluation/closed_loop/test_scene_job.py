@@ -1144,7 +1144,10 @@ def test_a_batch_whose_rollout_raises_fails_only_the_bad_row(tmp_path, monkeypat
     assert sizes[0] == 5 and len(sizes) > 2
 
 
-def test_a_failed_rollout_counts_against_the_pass_rate_of_all_routes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed, of_all", [(1, 0.75), (4, 0.0)])
+def test_a_failed_rollout_counts_against_the_pass_rate_of_all_routes(
+    tmp_path, monkeypatch, failed, of_all
+):
     pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
     from e2e_devkit.evaluation.closed_loop import job as closed_loop_job
     from e2e_devkit.evaluation.closed_loop import rollout
@@ -1160,11 +1163,11 @@ def test_a_failed_rollout_counts_against_the_pass_rate_of_all_routes(tmp_path, m
         "pass_conditions": {"default": dict.fromkeys(PASS_CHECKS, False)},
     }
     source, rules = closed_loop_job.build_job(config, "cpu")
-    bad = source.rows(0, 1)[2]
+    bad = {row.start_row for row in source.rows(0, 1)[:failed]}
     real = rollout.roll_out_scenes
 
     def roll_out(driver, episodes, *args, **kwargs):
-        if any(episode.first_row == bad.start_row for episode in episodes):
+        if any(episode.first_row in bad for episode in episodes):
             raise RuntimeError("bad row")
         return real(driver, episodes, *args, **kwargs)
 
@@ -1172,8 +1175,10 @@ def test_a_failed_rollout_counts_against_the_pass_rate_of_all_routes(tmp_path, m
     closed_loop_job.run_rank(source, rules, tmp_path / "rank", 0, 1)
     total = closed_loop_job.merge_ranks([tmp_path / "rank"], tmp_path / "merged")["all"]
 
-    assert (total["n_segments"], total["failed_routes"]) == (3, 1)
-    assert (total["pass_rate"], total["pass_rate_of_all_routes"]) == (1.0, 0.75)
+    assert (total["n_segments"], total["failed_routes"]) == (4 - failed, failed)
+    assert total["pass_rate_of_all_routes"] == of_all
+    if failed < 4:
+        assert total["pass_rate"] == 1.0
 
 
 def test_interval_uses_actual_range_grid_and_an_exclusive_stop(tmp_path):
