@@ -80,8 +80,8 @@ def test_a_damaged_pack_is_refused_and_the_error_names_it(tmp_path):
         offset, size = reader.frames[0]["offset"], reader.frames[0]["size"]
     # One bit flipped inside the points, then one inside the index (the trailer is 24 bytes).
     for position, message in (
-        (offset + size // 2, "LIDAR_CONCAT.pack: LiDAR frame 0: "),
-        (len(good) - 25, "LIDAR_CONCAT.pack: unreadable LiDAR pack index: "),
+        (offset + size // 2, "LIDAR_CONCAT.pack: LiDAR frame 0: .*checksum"),
+        (len(good) - 25, "LIDAR_CONCAT.pack: unreadable LiDAR pack index: .*checksum"),
     ):
         bad = bytearray(good)
         bad[position] ^= 1
