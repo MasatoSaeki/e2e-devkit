@@ -40,3 +40,4 @@ def test_the_flags_choose_what_is_printed_and_the_log_keeps_the_build(
         text = path.read_text()
         assert {key for key, line in lines.items() if line in text} == set(expected), path.name
     assert logging.getLogger("e2e_devkit").level == logging.NOTSET
+    assert [handler.level for handler in root.handlers] == [logging.NOTSET]
