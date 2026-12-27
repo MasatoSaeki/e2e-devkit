@@ -160,8 +160,9 @@ def run_rank(
     ``tdigests_<rank>.jsonl``, ``failures_<rank>.csv``, the record ``rank_<rank>.json`` and, under
     ``rollouts/<group key>/``, one trace per route. ``timer`` times the stages.
 
-    The JSON-lines files grow with every finished batch, so a run that stops early leaves the rows it
-    judged. Only a complete rank has a record, and the merge reads no rank without one.
+    The JSON-lines files and the failures are written with every finished batch, so a run that stops
+    early leaves the rows it judged. Only a complete rank has a record, and the merge reads no rank
+    without one.
     """
     rank, world_size = require_rank(rank, world_size)
     scope = {
@@ -182,6 +183,7 @@ def run_rank(
     input_identity = source.input_record()
     assigned = source.assigned(rank, world_size)
     failures: list[tuple[str, str]] = []
+    failures_file = output_dir / f"failures_{rank}.csv"
     started = time.perf_counter()
     _remove_tree(output_dir / MINED_SCENES)
     writer = SceneDatasetWriter(
@@ -211,7 +213,9 @@ def run_rank(
         _append_lines(tdigests, (side for side in sidecars if len(side) > 1))
         if source.mining is not None:
             _append_lines(mined, batch.mined)
-    write_csv_atomic(output_dir / f"failures_{rank}.csv", ["route", "error"], failures)
+        write_csv_atomic(failures_file, ["route", "error"], failures)
+    # A batch whose rows all fail is not yielded, so its failures are written here.
+    write_csv_atomic(failures_file, ["route", "error"], failures)
     if source.mining is not None and source.mining.label is not None:
         writer.finish()
     write_rank_record(
@@ -230,9 +234,13 @@ def _check_rank(
     rank_rows: list[dict],
     rank_sidecars: list[dict],
     rank_failures: list[list[str]],
+    rank_mined: list[dict] | None,
     routes: Sequence[Sequence[str]],
 ) -> None:
-    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes."""
+    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes.
+
+    With mining, every row also has its mining record.
+    """
     identities = [(row["group"], row["route"]) for row in rank_rows]
     assigned = {(group, route) for group, route in routes}
     failed = {route for route, _ in rank_failures}
@@ -245,6 +253,8 @@ def _check_rank(
         raise ValueError("digest identities do not match segment rows")
     if len(identities) + len(failed) != len(assigned):
         raise ValueError("a rank's rows and failures are not exactly its assigned routes")
+    if rank_mined is not None and [m["route"] for m in rank_mined] != [r for _, r in identities]:
+        raise ValueError("a rank's mining records do not match its segment rows")
     validate_clearance_digests(rank_rows, rank_sidecars)
 
 
@@ -295,15 +305,15 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
     mined: list[dict] = []
     traces: list[Path] = []
     for rank, directory in enumerate(rank_dirs):
-        if mines:
-            mined += _read_lines(directory / f"mined_{rank}.jsonl")
+        rank_mined = _read_lines(directory / f"mined_{rank}.jsonl") if mines else None
         rank_rows = _read_lines(directory / f"segments_{rank}.jsonl")
         rank_sidecars = _read_lines(directory / f"tdigests_{rank}.jsonl")
         rank_failures = [
             [row["route"], row["error"]]
             for row in read_csv_rows(directory / f"failures_{rank}.csv")
         ]
-        _check_rank(rank_rows, rank_sidecars, rank_failures, records[rank]["routes"])
+        _check_rank(rank_rows, rank_sidecars, rank_failures, rank_mined, records[rank]["routes"])
+        mined += rank_mined or []
         rows += rank_rows
         sidecars += rank_sidecars
         failures += rank_failures

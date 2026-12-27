@@ -435,8 +435,9 @@ def test_a_stopped_rank_keeps_its_finished_batches_but_does_not_merge(tmp_path, 
     # The second run in the directory stops after two of its three batches.
     batches = source.batches
 
-    def stopped(*args):
-        yield from islice(batches(*args), 2)
+    def stopped(rank, world_size, failures, timer):
+        failures.append(("a-failed-route", "no plan"))
+        yield from islice(batches(rank, world_size, failures, timer), 2)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(source, "batches", stopped)
@@ -446,7 +447,11 @@ def test_a_stopped_rank_keeps_its_finished_batches_but_does_not_merge(tmp_path, 
     assert [(run / name).read_text().splitlines() for name in names] == [
         lines[:4] for lines in complete
     ]
-    assert not (run / "failures_0.csv").exists()
+    assert (run / "failures_0.csv").read_text().split() == [
+        "route,error",
+        "a-failed-route,no",
+        "plan",
+    ]
     with pytest.raises(FileNotFoundError, match="rank_0.json"):
         job.merge_ranks([run], run)
 
@@ -467,6 +472,12 @@ def test_merged_rows_follow_the_list_whatever_the_batches(tmp_path):
     mining = {"credit_gap_ticks": 1, "credit_width_ticks": 1}
     source, rules = build_job(_rank_config(listing) | {"mining": mining}, "cpu")
     run_rank(source, rules, tmp_path / "rank0", 0, 1)
+    records = tmp_path / "rank0/mined_0.jsonl"
+    whole = records.read_text()
+    records.write_text("".join(whole.splitlines(keepends=True)[1:]))
+    with pytest.raises(ValueError, match="mining records do not match its segment rows"):
+        merge_ranks([tmp_path / "rank0"], tmp_path / "merged")
+    records.write_text(whole)
     merge_ranks([tmp_path / "rank0"], tmp_path / "merged")
 
     def routes(path):
