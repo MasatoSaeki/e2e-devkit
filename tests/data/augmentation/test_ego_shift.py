@@ -551,9 +551,17 @@ def test_a_turn_rotates_the_history_about_the_current_pose():
 
 @pytest.mark.parametrize("move", [(math.nan, 0.0), (0.5, math.nan), (math.inf, 0.0)])
 def test_a_move_that_is_not_finite_is_refused(move):
+    """Also where every move of the Scene is refused for a reason of its own: no recorded future, or
+    a gap share of an ego off its lane."""
     scene = mapped_scene()
-    with pytest.raises(ValueError, match="a move must be finite"):
-        checked(scene, [move])
+    ended = replace(scene, current_index=len(scene.timestamps_ns) - 1)
+    for where, gaps in (
+        (scene, None),
+        (ended, None),
+        (mapped_scene(map_data=lane_map(50.0)), [True]),
+    ):
+        with pytest.raises(ValueError, match="a move must be finite"):
+            checked(where, [move], gaps=gaps)
     with pytest.raises(ValueError, match="a move must be finite"):
         shifted_scenes(scene, torch.tensor([move], dtype=torch.float64))
 

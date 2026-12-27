@@ -171,14 +171,19 @@ class JoinedShifts:
     futures: torch.Tensor
 
 
+def _require_finite(moves: torch.Tensor) -> None:
+    """Refuse moves `(V, 2)` `(lateral, yaw)` that are not finite."""
+    if not torch.isfinite(moves).all():
+        raise ValueError(f"a move must be finite, got (lateral, yaw) {moves.tolist()}")
+
+
 def shift_offsets(moves: torch.Tensor) -> torch.Tensor:
     """The displaced poses `(V, 4)` `[x, y, cos, sin]` of the moves `(V, 2)` `(lateral, yaw)`.
 
     The poses are in current-ego axes. A move follows the training displacement rule: the pose
     `[0, 0, 1, 0]` is shifted across, then turned.
     """
-    if not torch.isfinite(moves).all():
-        raise ValueError(f"a move must be finite, got (lateral, yaw) {moves.tolist()}")
+    _require_finite(moves)
     zero = torch.zeros_like(moves[:, 0])
     return torch.cat(
         (torch.stack((zero, moves[:, 0]), dim=-1), yaw_to_cos_sin(moves[:, 1])), dim=-1
@@ -352,6 +357,7 @@ def check_shifts(
     alongside the ego is the cap). Both are needed when a move is a share. The agent boxes are the
     Scene's own (`_agent_boxes`). The region outlines are drawn once.
     """
+    _require_finite(moves)
     count = len(moves)
     sharing = bool(gaps.any())
     if sharing:
