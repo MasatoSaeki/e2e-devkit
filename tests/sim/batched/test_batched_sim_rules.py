@@ -269,7 +269,7 @@ def test_frames_on_the_clock_play_on_while_the_ego_waits() -> None:
 
 
 @pytest.mark.parametrize("on_clock", [False, True])
-def test_a_stopped_recording_plays_to_its_goal_frame(on_clock) -> None:
+def test_a_stopped_recording_plays_to_its_goal_frame(on_clock: bool) -> None:
     """A stopped recording starts within reach of its goal: whichever way its frames are chosen, it plays to the goal frame before the route ends as `goal`."""
     route = np.zeros((12, 3))
     sim = BatchedReplaySimulator(
