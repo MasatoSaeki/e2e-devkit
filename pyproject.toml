@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=84.1.0", "setuptools-scm>=10.0.2"]
+requires = ["setuptools>=84.1.0", "setuptools-scm>=10.1.1"]
 build-backend = "setuptools.build_meta"
 
 # The version comes from git, so the data lists, catalogs and score reports that
@@ -69,7 +69,7 @@ dev = [
     "opencv-python-headless>=4.8",
     "pytest>=9.0.3,<10",
     "ruff>=0.8",
-    "setuptools-scm>=10.0.2",
+    "setuptools-scm>=10.1.1",
 ]
 # Source selectors only; neither group is published as a package extra.
 torch-default = ["torch>=2.1"]
