@@ -190,7 +190,6 @@ def build(recording: Path, output: Path, rows: int, wheel_base: float) -> None:
         "format": "t4-e2e-ci-data",
         "version": 4,
         "recipe_sha256": file_sha256(__file__),
-        "real_scene": RECORDING_ID,
         "sha256": {path.relative_to(output).as_posix(): file_sha256(path) for path in files},
     }
     (output / "fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")

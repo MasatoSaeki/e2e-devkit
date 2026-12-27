@@ -125,8 +125,8 @@ The archive holds one simulated drive in CARLA's Town10HD, recorded with the
 three cameras (half-size JPEG) and the LiDAR (one point in eight). It contains no real street
 data. The drive has no pedestrians, its traffic lights are always green, and its clock has no
 jitter; tests of those cases build their own scenes. `t4_dataset/lists/ci/carla.json` lists its
-scoring windows. `fixture.json` (format version 4) records the hash of the build script, the
-scene of the closed-loop test, and the SHA-256 of every packaged file.
+scoring windows. `fixture.json` (format version 4) records the hash of the build script and
+the SHA-256 of every packaged file.
 
 Build a new archive from a recording that ACS exported as `*_partNN.t4scene.pb` files and one
 `*.map.pb`. Work from a clean checkout, with the recording and the output under paths that

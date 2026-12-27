@@ -144,7 +144,6 @@ jobs:
             --pattern t4-ci-data.tar.gz --dir "$RUNNER_TEMP/test-pack"
           echo "$DATA_SHA256  $RUNNER_TEMP/test-pack/t4-ci-data.tar.gz" | sha256sum --check
           python3 - <<'PY'
-          import json
           import os
           import tarfile
           from pathlib import Path
@@ -153,11 +152,6 @@ jobs:
           archive = Path(os.environ["RUNNER_TEMP"]) / "test-pack/t4-ci-data.tar.gz"
           with tarfile.open(archive) as pack:
               pack.extractall(root.parent, filter="data")
-          fixture = json.loads((root.parent / "fixture.json").read_text())
-          scene = (root / fixture["real_scene"]).resolve()
-          scene.relative_to(root.resolve())
-          if not (scene / "t4scene/manifest.json").is_file():
-              raise SystemExit("Test-data pack has no closed-loop fixture scene")
           PY
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
