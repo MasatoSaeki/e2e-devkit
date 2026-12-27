@@ -41,15 +41,17 @@ def defined(module: str) -> set[str] | None:
     return names
 
 
-def test_the_docs_are_the_markdown_files_git_tracks(tmp_path, monkeypatch):
-    """A local build copies the package READMEs, whose relative links then point nowhere."""
-    for name in ("README.md", "build/lib/README.md"):
+def test_the_docs_are_the_markdown_files_git_does_not_ignore(tmp_path, monkeypatch):
+    """A local build copies the package READMEs, whose relative links then point nowhere. A new page
+    is read before it is added."""
+    for name in ("README.md", "new.md", "build/lib/README.md"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("")
+    (tmp_path / ".gitignore").write_text("build/\n")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
-    assert docs() == [tmp_path / "README.md"]
+    assert sorted(docs()) == [tmp_path / "README.md", tmp_path / "new.md"]
 
 
 def test_the_docs_import_only_what_exists():
@@ -65,8 +67,9 @@ def test_the_docs_import_only_what_exists():
 
 
 def docs() -> list[Path]:
-    """The Markdown files git tracks, so that no local `build/` or environment is read."""
-    listed = subprocess.check_output(["git", "ls-files", "-z", "*.md"], cwd=ROOT, text=True)
+    """The Markdown files git tracks or would add, so that no local `build/` or environment is read."""
+    command = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.md"]
+    listed = subprocess.check_output(command, cwd=ROOT, text=True)
     return [ROOT / path for path in listed.split("\0") if path]
 
 
