@@ -217,7 +217,7 @@ class TestRenderedViews:
         image = bev_image(
             replace(scene, annotations=ObjectSequence.from_frames([car] * count)), view_half_m=40.0
         )
-        # Across the car's 2 m width without its outline, 1 m behind its centre and so its heading arrow.
+        # Across the car's 2 m width without its outline, 1 m behind its centre: clear of its arrow.
         across = image[434:446, 400 + round(19 * 8.25)]
         assert np.ptp(across.astype(int), axis=0).max() > 20
 
