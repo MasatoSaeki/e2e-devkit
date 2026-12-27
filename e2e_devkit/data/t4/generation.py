@@ -98,7 +98,6 @@ def _export(
 
         presets = Path(get_package_share_directory("t4scene_generation")) / "configs"
         profile = presets / f"{kind}.yaml"
-    profile_text = Path(profile).read_text()
     config = read_config(profile)
     visibility = "decision_snapshot" if kind == "window" else "all_observations"
     if (
@@ -132,7 +131,7 @@ def _export(
         stage = Path(temporary) / "dataset"
         # Every worker reads exactly the configuration published with this dataset.
         profile = Path(temporary) / "profile.yaml"
-        profile.write_text(profile_text)
+        profile.write_text(yaml.safe_dump(config))
         write = partial(
             _write_group,
             output=stage,
