@@ -83,6 +83,7 @@ def test_events_pool_into_counts_and_rates_per_step_and_per_segment() -> None:
         red_light_violation={"steps": 1, "count": 1},
         turn_indicator={"transition_correct": 1, "transition_total": 4, "fp_total": 6},
         reproducer={"snap_count": 2, "normal_steps": 8, "repeat_steps": 2},
+        contact={"count": 5, "at_fault_count": 3, "ttc_violation": 1, "front_count": 4},
     )
     other = _row(
         "b",
@@ -96,6 +97,9 @@ def test_events_pool_into_counts_and_rates_per_step_and_per_segment() -> None:
 
     summary = summarize([eventful, other], [])
 
+    contact = summary["contact"]
+    assert (contact["count"], contact["at_fault_count"], contact["at_fault_segments"]) == (5, 3, 1)
+    assert (contact["front_count"], contact["ttc_violation_segments"]) == (4, 1)
     assert (summary["n_segments"], summary["total_steps"]) == (2, 40)
     assert summary["terminated_counts"] == {"goal": 1, "max_steps": 1}
     assert summary["mean_route_completion"] == 0.75
@@ -135,14 +139,14 @@ def test_clearances_pool_over_their_samples_not_over_the_rows() -> None:
         ),
     ]
     sidecars = [
-        {"route": "a", "object": digest(np.full(10, 2.0))},
-        {"route": "b", "object": digest(np.full(30, 6.0))},
+        {"route": "a", "object": digest(np.linspace(1.0, 3.0, 10))},
+        {"route": "b", "object": digest(np.linspace(2.0, 10.0, 30))},
     ]
 
     pooled = summarize(rows, sidecars)["object"]
 
     assert (pooled["clearance_min_m"], pooled["clearance_mean_m"]) == (0.5, 5.0)
-    assert pooled["clearance_p5_m"] == 2.0
+    assert pooled["clearance_p5_m"] == pytest.approx(4 / 3)  # 1.0 and 2.28 in the rows' own
 
 
 def test_the_speed_difference_percentile_counts_the_ticks_without_a_difference() -> None:
@@ -161,8 +165,8 @@ def test_the_speed_difference_percentile_counts_the_ticks_without_a_difference()
                 "slow_sum": 4.12,
                 "slow_max": 2.01,
                 "slow_hist": {"2": 1, "40": 2},
-                "fast_sum": 1.0,
-                "fast_max": 1.0,
+                "fast_sum": 1.94,
+                "fast_max": 0.98,
                 "fast_hist": {"19": 2},
             },
         ),
@@ -181,12 +185,15 @@ def test_group_summaries_pool_into_the_totals_by_their_weights() -> None:
     """
     one = summarize([_row("a", route_completion=0.2, mean_gt_deviation_m=4.0, passed=False)], [])
     half_unmeasured = {"mean_gt_deviation_m": 1.0, "gt_deviation_unmeasured_rate": 0.5}
+    events = {
+        "road_border": {"collision_steps": 6, "collision_count": 1},
+        "red_light_violation": {"steps": 7, "count": 2},
+        "strong_brake": {"steps": 8, "count": 3},
+        "reproducer": {"snap_count": 4},
+        "terminated": "diverged",
+    }
     three = summarize(
-        [
-            _row(route, steps=30, road_border={"collision_count": 1}, **half_unmeasured)
-            for route in ("b", "c", "d")
-        ],
-        [],
+        [_row(route, steps=30, **events, **half_unmeasured) for route in ("b", "c", "d")], []
     )
 
     total = groups_manifest([one, three])
@@ -196,4 +203,6 @@ def test_group_summaries_pool_into_the_totals_by_their_weights() -> None:
     assert (total["n_pass_segments"], total["n_fail_segments"], total["pass_rate"]) == (3, 1, 0.75)
     assert total["mean_gt_deviation_m"] == pytest.approx((4.0 * 10 + 1.0 * 45) / 55)
     assert total["gt_deviation_unmeasured_rate"] == pytest.approx(0.45)
-    assert total["total_curb_hits"] == 3
+    names = ("curb_hits", "red_light_violations", "strong_brakes", "snaps")
+    assert [total[f"total_{name}"] for name in names] == [3, 6, 9, 12]
+    assert (three["n_segments_diverged"], total["n_segments_diverged"]) == (3, 3)
