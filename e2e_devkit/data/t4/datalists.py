@@ -702,8 +702,8 @@ def list_snapshot(data_list: AnchorDataList | RangeDataList) -> str:
     files of the recordings the list references only (one stat each, under the root the index
     resolved, `dataset_snapshot`), the references in order (a range span with its perception mode)
     and, for anchors, the temporal window that cuts them. No recording is opened: the index holds
-    every recording's content digest. Anchors count as `write` stores them, so how the runs in
-    memory or in the file are split does not change the identity.
+    every recording's content digest. Anchors count as `write` stores them, at the recorded centre
+    stride, so how the runs in memory or in the file are split does not change the identity.
     """
     if isinstance(data_list, RangeDataList):
         index = data_list.range_index
