@@ -24,7 +24,7 @@ from e2e_devkit.viz.render.payload import (
     stride_steps,
     valid_steps,
 )
-from e2e_devkit.viz.render.style import Fill, Font, Marker, Pen
+from e2e_devkit.viz.render.style import Fill, Font, Marker, Pen, RenderOptions
 
 CIRCLE_ANGLES = torch.linspace(0, 2 * torch.pi, 33, dtype=torch.float64)[:-1]
 CIRCLE = torch.stack((CIRCLE_ANGLES.cos(), CIRCLE_ANGLES.sin()), -1)
@@ -563,9 +563,13 @@ SIM_LAYERS: tuple[Layer, ...] = (
 )
 
 
-def render_image(payload: FramePayload, layers: tuple[Layer, ...] = SIM_LAYERS) -> Image.Image:
+def render_image(
+    payload: FramePayload,
+    layers: tuple[Layer, ...] = SIM_LAYERS,
+    options: RenderOptions | None = None,
+) -> Image.Image:
     """Draw the layers of `payload` in ascending `z` as a page image."""
-    canvas = PilCanvas(payload)
+    canvas = PilCanvas(payload, options or RenderOptions())
     for layer in sorted(layers, key=lambda layer: layer.z):
         layer.draw(payload, canvas)
     canvas.finish()
@@ -576,6 +580,7 @@ def render_png(
     payload: FramePayload,
     path: str | Path,
     layers: tuple[Layer, ...] = SIM_LAYERS,
+    options: RenderOptions | None = None,
 ) -> None:
     """Draw the layers of `payload` in ascending `z` and write the PNG."""
-    render_image(payload, layers).save(str(path), compress_level=1)
+    render_image(payload, layers, options).save(str(path), compress_level=1)

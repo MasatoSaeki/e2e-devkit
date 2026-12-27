@@ -1,4 +1,4 @@
-"""Drawing styles and the colours of the rendered frames."""
+"""Drawing styles, render options and the colours of the rendered frames."""
 
 from __future__ import annotations
 
@@ -87,6 +87,14 @@ class Font:
     size: int
     color: str
     boxed: str | None = None
+
+
+@dataclass(frozen=True)
+class RenderOptions:
+    """The square viewport's half width around the ego (None: the payload's) and the grid step."""
+
+    view_half_m: float | None = None
+    grid_m: float = 20.0
 
 
 def agent_color(label: int, key: str) -> str:

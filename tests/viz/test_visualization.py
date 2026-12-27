@@ -197,6 +197,25 @@ class TestRenderedViews:
         skipped = bev_image(scene, {"a": self._plan(), "b": None}, view_half_m=40.0)
         assert (skipped != two).any()
 
+    def test_the_options_set_the_grid_step_and_the_half_width_is_the_payload_s_unless_given(self):
+        from e2e_devkit.viz.render.layers import render_image
+        from e2e_devkit.viz.render.scene import scene_payload
+        from e2e_devkit.viz.render.style import RenderOptions
+        from tests.fixtures.maps import scene_with_native_map
+
+        payload = scene_payload(scene_with_native_map(), None, view_half_m=40.0)
+        plain, finer, *same = (
+            np.asarray(render_image(payload, options=options))
+            for options in (
+                None,
+                RenderOptions(grid_m=10.0),
+                RenderOptions(grid_m=20.0),
+                RenderOptions(view_half_m=40.0),
+            )
+        )
+        assert (finer != plain).any()
+        assert all((image == plain).all() for image in same)
+
     def test_the_camera_panel_projects_the_plan_and_the_boxes_onto_the_image(self):
         from t4scene.data.objects import BoxObjects, Objects
 
