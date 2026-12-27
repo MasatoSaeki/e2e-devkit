@@ -36,6 +36,7 @@ from e2e_devkit.common.artifact_io import (
     write_json_atomic,
     write_text_atomic,
 )
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.parallel import parallel_map
 from e2e_devkit.common.provenance import build_provenance
 from e2e_devkit.common.validation import (
@@ -68,7 +69,7 @@ def list_destination(path: str | Path, *indexes: Path) -> Path:
     """The resolved file to write a data list to; one of the dataset `indexes` it reads is refused."""
     path = Path(path).resolve()
     if path in indexes:
-        raise ValueError(f"{path}: a data list cannot overwrite its dataset index")
+        raise DevkitError(f"{path}: a data list cannot overwrite its dataset index")
     return path
 
 
@@ -332,7 +333,7 @@ class AnchorDataList(T4DataList[Row]):
 
     @classmethod
     def load(cls, path: str | Path) -> AnchorDataList:
-        path = Path(path)
+        path = Path(path).resolve()
         return data_list_from_spec(_read_data_list_spec(path), path)
 
     def map_key(self, scene: str) -> str | None:

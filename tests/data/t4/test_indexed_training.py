@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.data.t4.constants import ANCHOR_LIST_FORMAT, RANGE_LIST_FORMAT
 from e2e_devkit.data.t4.datalists import AnchorDataList, RangeDataList, load_data_list
 from e2e_devkit.data.t4.references import RangeRef
@@ -75,14 +76,15 @@ def test_a_list_is_written_through_a_link_but_never_over_its_dataset_index(tmp_p
     link = tmp_path / "link.json"
     link.symlink_to(index)
     for path in (index, link):
-        with pytest.raises(ValueError, match="cannot overwrite its dataset index"):
+        with pytest.raises(DevkitError, match="cannot overwrite its dataset index"):
             listing.write(path)
     assert index.read_bytes() == original
 
     link.unlink()
     link.symlink_to(tmp_path / "lists/stored.json")
     listing.write(link)
-    assert link.is_symlink() and len(load_data_list(link)) == 1
+    assert link.is_symlink()
+    assert len(load_data_list(link)) == len(type(listing).load(link)) == 1
 
 
 def test_catalog_publishes_the_dataset_used_by_new_training_lists(tmp_path):
