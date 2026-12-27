@@ -257,3 +257,23 @@ def test_the_cpu_and_gpu_backends_agree_on_a_real_window(scene, version):
     assert set(cpu.values) == set(gpu.values)
     for name in sorted(cpu.values):
         assert cpu.values[name] == pytest.approx(gpu.values[name], abs=1e-6), name
+
+
+def test_a_short_hard_launch_is_comfortable_in_v1_and_not_in_v2():
+    """1.2 s at 4 m/s2: v1.1 smooths it over the whole plan, v2 over 8 rows."""
+    scene = scene_with_native_map()
+    acceleration = np.zeros(40)
+    acceleration[15:27] = 4.0
+    x = np.cumsum(5.0 + np.cumsum(acceleration) * 0.1) * 0.1
+    plan = plan_of(np.column_stack([x, np.zeros((40, 2))]))
+
+    def comfort(version):
+        config = T4NavSimScorerConfig(
+            version=version,
+            device="cpu",
+            metric_names=["history_comfort"],
+            human_penalty_filter=False,
+        )
+        return T4NavSimScorer(config).score(plan, scene).values["history_comfort"]
+
+    assert (comfort("v1"), comfort("v2")) == (1.0, 0.0)

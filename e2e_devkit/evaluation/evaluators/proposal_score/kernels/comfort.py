@@ -55,7 +55,8 @@ def ego_is_comfortable_torch(
     """Port of ``ego_is_comfortable`` over a tensor batch, with the filter windows of NavSim v1.1 or v2.
 
     v1.1 smooths the accelerations and differentiates them over all ``T`` rows, v2 over 8 and 15 rows.
-    v2 also moves the accelerations to the box centre first; here both versions read the rear axle's.
+    v2 also moves the longitudinal and lateral accelerations to the box centre first, and reads the
+    magnitude at the rear axle; here both versions read all three at the rear axle.
     """
 
     # ``[-2]`` rather than ``[1]``: every helper below is written against the
