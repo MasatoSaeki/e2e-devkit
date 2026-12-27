@@ -341,6 +341,8 @@ def test_the_pooled_deviation_counts_the_pose_that_ended_a_diverged_rollout() ->
     )
     assert observed == sum(row["n_steps_run"] for row in rows) + 1
     summary = summarize(rows, sidecars)
+    repeats = sum(results["repeat_steps"].item() for results in runs)
+    assert repeats and summary["reproducer"]["repeat_step_rate"] == repeats / observed
     for pooled in (summary, groups_manifest([summary])):
         assert pooled["mean_gt_deviation_m"] == pytest.approx(total / measured, rel=1e-6)
         assert pooled["gt_deviation_unmeasured_rate"] == pytest.approx(

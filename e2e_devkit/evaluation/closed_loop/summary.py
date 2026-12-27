@@ -424,6 +424,7 @@ def summarize(rows: list[dict], digests: list[dict]) -> dict:
         key: sum(int(row["reproducer"][key]) for row in rows)
         for key in ("expand_count", "snap_count", "normal_steps", "repeat_steps")
     }
+    observed = reproducer["normal_steps"] + reproducer["repeat_steps"]
     passed = sum(row["passed"] for row in rows)
     diverged = terminations.get("diverged", 0)
     return {
@@ -470,7 +471,7 @@ def summarize(rows: list[dict], digests: list[dict]) -> dict:
         "terminated_counts": terminations,
         "reproducer": {
             **reproducer,
-            "repeat_step_rate": reproducer["repeat_steps"] / total if total else 0.0,
+            "repeat_step_rate": reproducer["repeat_steps"] / observed if observed else 0.0,
         },
         "gt_speed": _pool_gt_speed(rows),
         "pass_count": passed,
