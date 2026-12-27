@@ -67,6 +67,8 @@ def test_nearest_segment_offsets_take_each_row_s_own_valid_segments():
         assert longitudinal.tolist() == [[0.0, 0.0], [0.0, 5.0]]
     with pytest.raises(ValueError, match="at least one segment"):
         nearest_segment_offsets(points, starts, ends, valid=torch.tensor([[True], [False]]) & valid)
+    for value in nearest_segment_offsets(points[:0], starts[:0], ends[:0]):
+        assert value.shape == (0, 2)
 
 
 def test_crossings_and_strict_intersections():

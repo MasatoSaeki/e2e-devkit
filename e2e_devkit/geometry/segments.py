@@ -106,7 +106,7 @@ def nearest_segment_offsets(
         raise ValueError("at least one segment is required")
     length_sq = (ends - starts).square().sum(-1)
     length = torch.where(length_sq > 0, length_sq, 1.0).sqrt()
-    chunk = max(1, max_pairs // length.numel())
+    chunk = max(1, max_pairs // max(1, length.numel()))
     lateral, longitudinal = [], []
     for part in points.split(chunk, dim=-2):
         nearest, t, _ = nearest_segment(part, starts, ends, valid=valid)

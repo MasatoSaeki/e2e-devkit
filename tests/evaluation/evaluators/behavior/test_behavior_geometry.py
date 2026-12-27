@@ -1031,6 +1031,37 @@ def _lanelet(points, left_m, right_m, width=12):
     return torch.cat((row, row.new_zeros(width - len(row), 8)))
 
 
+def _lanes_and_oncoming(width=12):
+    """The rows `(3, width, 8)` of an oncoming lanelet, and of the successor of the lanelet under the ego and that lanelet."""
+    xs = torch.linspace(-10, 10, 5, dtype=torch.float64)
+    ahead = torch.linspace(10, 40, 7, dtype=torch.float64)
+    back = torch.linspace(40, -10, 9, dtype=torch.float64)
+    source = _lanelet(torch.stack((xs, torch.zeros(5)), -1), 1.5, 1.5, width)
+    successor = _lanelet(torch.stack((ahead, torch.zeros(7)), -1), 2.0, 1.0, width)
+    oncoming = _lanelet(torch.stack((back, torch.full((9,), 3.5)), -1), 1.75, 1.75, width)
+    return torch.stack((oncoming, successor, source))
+
+
+def test_lane_change_scores_a_path_shorter_than_another_as_alone():
+    """The second scene has no successor. Past the end of its path the padded points are those of
+    other lanelets, and they are not scored."""
+    from e2e_devkit.evaluation.evaluators.behavior.lane_change_rules import (
+        lane_change_components,
+    )
+
+    lanes = _lanes_and_oncoming(width=9)[None].repeat(2, 1, 1, 1)
+    lanes[1, 1] = 0.0
+    t = torch.arange(1, 41, dtype=torch.float64) * 0.1
+    poses = torch.stack((7.5 * t, 3.5 * t / 4, torch.ones(40), torch.zeros(40)), -1)
+    poses = poses[None].repeat(2, 1, 1)
+    data = {"lanes": lanes, "ego_agent_future": poses}
+    together = lane_change_components(poses, data, 40, 1.0)
+    for row in (slice(0, 1), slice(1, 2)):
+        alone = lane_change_components(poses[row], {k: v[row] for k, v in data.items()}, 40, 1.0)
+        for key, value in alone.items():
+            assert torch.equal(together[key][row].nan_to_num(-1.0), value.nan_to_num(-1.0)), key
+
+
 def test_lane_change_reads_the_lanelet_under_the_last_recorded_pose():
     """The source lane starts on the lanelet under the ego and chains its successor; the half
     widths are those of the lanelet that holds the last recorded pose, the successor here. Turned
@@ -1041,13 +1072,7 @@ def test_lane_change_reads_the_lanelet_under_the_last_recorded_pose():
         lane_change_components,
     )
 
-    xs = torch.linspace(-10, 10, 5, dtype=torch.float64)
-    ahead = torch.linspace(10, 40, 7, dtype=torch.float64)
-    back = torch.linspace(40, -10, 9, dtype=torch.float64)
-    source = _lanelet(torch.stack((xs, torch.zeros(5)), -1), 1.5, 1.5)
-    successor = _lanelet(torch.stack((ahead, torch.zeros(7)), -1), 2.0, 1.0)
-    oncoming = _lanelet(torch.stack((back, torch.full((9,), 3.5)), -1), 1.75, 1.75)
-    lanes = torch.stack((oncoming, successor, source))[None].expand(2, -1, -1, -1).clone()
+    lanes = _lanes_and_oncoming()[None].repeat(2, 1, 1, 1)
     turned = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.float64)
     lanes[1, ..., :2] = lanes[1, ..., :2] @ turned.T
     lanes[1, ..., 2:4] = lanes[1, ..., 2:4] @ turned.T
