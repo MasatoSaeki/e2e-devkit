@@ -557,10 +557,11 @@ These differences are deliberate:
 | Ego progress | Along the route centreline, relative to the further of the plan and the drive of a rule-based planner | Along the recorded drive, relative to the further of the plan and the recorded drive | The devkit has no such planner |
 | Lane keeping (v2) | Distance to one route centreline; steps in intersections are skipped | Distance to the nearest route centreline; intersections, queues and lane changes with the turn indicator on are exempt, and restart the 2 s limit, which takes 21 steps, not 20 | Follows Autoware's [planning data analyzer](https://github.com/autowarefoundation/autoware_tools/blob/main/planning/autoware_planning_data_analyzer/docs/metrics/epdms_metrics.md) |
 | Traffic lights (v2) | Fails when the ego box touches a lane whose light is red at that step | Fails when the front centre of the ego crosses the stop line of a light that is red at the anchor | Lanelet2 maps give a light its stop line |
-| Collision and time to collision (v2) | Road users follow a traffic model | Road users follow the recording | The devkit has no such model in open loop |
+| Collision and time to collision (v2) | In the two-stage evaluation vehicles follow a traffic model; other road users follow the recording | Every road user follows the recording | The devkit has no such model in open loop |
+| History comfort (v2) | Reads 1.5 s of the past | Reads all the history that the Source supplies, so a hard brake 2 s before the plan can count | The Source sets the history |
 | Human penalty filter (v2) | The recorded drive never fails history comfort, because it is scored without its past | The recorded drive is scored with its past, as the plan is | Both drives are judged by one rule |
 | Second stage (v2) | Also scores synthetic scenes that follow the plan | Not ported | It needs those scenes |
-| Metrics without evidence, such as lane keeping without a route | Every scene has a map and a route | Reported as unavailable, and 1.0 in `score` | Recorded maps, routes and lights can be incomplete |
+| Metrics without evidence, such as lane keeping without a route | Every scene has a map and a route | Reported as unavailable, and 1.0 in `score`; extended comfort is left out of the weighted mean instead | Recorded maps, routes and lights can be incomplete |
 
 These differences are not deliberate, and can change in a later release:
 
@@ -572,6 +573,13 @@ These differences are not deliberate, and can change in a later release:
   also counts the steps in intersections, which NAVSIM v2 leaves out.
 - Driving direction, lane keeping, ego progress and history comfort read the rear axle, where NAVSIM
   reads the centre of the ego box (for history comfort, since v2).
+- Ego progress is relative to the full progress of the recorded drive. NAVSIM first multiplies each
+  progress by the penalties of its drive, so a reference that fails one does not set the scale. v1.1
+  also scores the plan by that product: a plan with a collision penalty of 0.5, everything else at 1.0
+  and the progress of its reference gets 0.396 there, and 0.5 with `version: v1`.
+- Collision and time to collision take the ego to be off the road outside the lanelets and
+  intersection areas, where a side contact is its fault. NAVSIM's road also has car parks and other
+  drivable areas. A side contact on road surface beside a lanelet can therefore count here only.
 
 ## Caller-owned sample policy
 
