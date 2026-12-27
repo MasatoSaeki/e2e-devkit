@@ -235,9 +235,25 @@ def merged_percentile(digests: list[dict], percentile: float) -> float:
     return float(np.interp(float(percentile) / 100 * weights.sum(), midranks, means))
 
 
+#: The values whose infinity marks that there was nothing to measure.
+_INFINITE_UNMEASURED = frozenset(
+    {
+        "clearance_min_m",
+        "clearance_mean_m",
+        "clearance_p5_m",
+        "strongest_mps2",
+        "mean_gt_deviation_m",
+    }
+)
+
+
 def _null_unmeasured(values: dict) -> dict:
-    """`values` with None for an infinity, the mark of a value that had nothing to measure."""
-    return {key: None if value == math.inf else value for key, value in values.items()}
+    """`values` with None where an infinity marks that there was nothing to measure. Any other
+    infinity is an error and stays, so writing the row refuses it."""
+    return {
+        key: None if key in _INFINITE_UNMEASURED and value == math.inf else value
+        for key, value in values.items()
+    }
 
 
 def closed_loop_rows(

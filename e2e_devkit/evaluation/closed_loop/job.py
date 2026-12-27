@@ -327,6 +327,8 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         summary["mpd"] = mpd(mined)
     if labels:
         profile, samples = _mined_samples(rank_dirs, mined)
+    segments = "".join(json.dumps(r, default=float, allow_nan=False) + "\n" for r in rows)
+    json.dumps(summary, allow_nan=False)
     scope = records[0]["scope"]
     output_dir.mkdir(parents=True, exist_ok=True)
     if any(in_place):
@@ -336,10 +338,7 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
             (output_dir / "mined_0.jsonl").unlink()
     else:
         _publish_traces(traces, output_dir)
-    write_text_atomic(
-        output_dir / "segments.jsonl",
-        "".join(json.dumps(r, default=float, allow_nan=False) + "\n" for r in rows),
-    )
+    write_text_atomic(output_dir / "segments.jsonl", segments)
     write_text_atomic(
         output_dir / "tdigests.jsonl",
         "".join(json.dumps(s, default=float) + "\n" for s in sidecars),

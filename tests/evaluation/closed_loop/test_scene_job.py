@@ -1328,6 +1328,26 @@ def test_a_non_finite_plan_is_a_failure_not_a_goal(tmp_path, monkeypatch):
     assert all("plan poses" in error for _, error in failures), failures
 
 
+def test_an_infinite_value_in_a_rank_is_refused_before_anything_is_published(tmp_path):
+    """Such as in a rank written by a version before `null` marked what was not measured."""
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop.job import build_job, merge_ranks, run_rank
+    from tests.fixtures.closed_loop import closed_loop_listing
+
+    listing, run = tmp_path / "list.json", tmp_path / "run"
+    closed_loop_listing(tmp_path, 1).write(listing)
+    source, rules = build_job(_rank_config(listing), "cpu")
+    run_rank(source, rules, run, 0, 1)
+    rows = run / "segments_0.jsonl"
+    row = json.loads(rows.read_text())
+    row["road_border"]["clearance_p5_m"] = float("inf")
+    rows.write_text(json.dumps(row) + "\n")
+    files = sorted(run.rglob("*"))
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        merge_ranks([run], run)
+    assert sorted(run.rglob("*")) == files
+
+
 def test_a_run_with_no_finished_rollout_reports_null_rates(tmp_path, monkeypatch):
     pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
     from e2e_devkit.evaluation.closed_loop import job as closed_loop_job
