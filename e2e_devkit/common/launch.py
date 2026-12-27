@@ -67,18 +67,24 @@ class RankInfo:
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> RankInfo:
         """The rank a launcher set in `RANK`, `WORLD_SIZE` and `LOCAL_RANK`.
 
-        Without `WORLD_SIZE` it is a lone process: rank 0 of 1, not launched. `WORLD_SIZE` without
-        `RANK` is refused.
+        Without `RANK` and `WORLD_SIZE` it is a lone process: rank 0 of 1, not launched. One without
+        the other is refused.
         """
         environ = os.environ if environ is None else environ
-        if "WORLD_SIZE" not in environ:
-            return cls()
+        for name, other in (("WORLD_SIZE", "RANK"), ("RANK", "WORLD_SIZE")):
+            if name in environ and other not in environ:
+                raise DevkitError(
+                    f"{name} is set but {other} is not: unset {name}, or set both as a launcher does"
+                )
         if "RANK" not in environ:
+            return cls()
+        try:
+            rank = int(environ["RANK"])
+            return cls(rank, int(environ["WORLD_SIZE"]), int(environ.get("LOCAL_RANK", rank)), True)
+        except ValueError as error:
             raise DevkitError(
-                "WORLD_SIZE is set but RANK is not: unset WORLD_SIZE, or set both as a launcher does"
-            )
-        rank = int(environ["RANK"])
-        return cls(rank, int(environ["WORLD_SIZE"]), int(environ.get("LOCAL_RANK", rank)), True)
+                f"RANK, WORLD_SIZE or LOCAL_RANK in the environment: {error}"
+            ) from error
 
     @property
     def alone(self) -> bool:
