@@ -79,7 +79,7 @@ def _render_rollouts(
                 )
         tick_ns: int = scene_interval_ns(stored.times_ns)  # type: ignore[assignment]
         onsets = {
-            label: event_onsets(torch.tensor([trace.collisions]), ns_to_s(tick_ns))[0]
+            label: event_onsets(torch.tensor([trace.collisions]), dt=ns_to_s(tick_ns))[0]
             .nonzero()[:, 0]
             .tolist()
             for label, trace in traces.items()

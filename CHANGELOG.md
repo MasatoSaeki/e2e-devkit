@@ -21,8 +21,11 @@ What users of the devkit will notice in each release, newest first.
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
 - The closed-loop evaluation's event and strong-brake windows are times (0.3 s and 0.5 s) instead of
-  numbers of ticks. Recordings at 10 Hz are judged as before; at other rates the counts of strong
-  brakes, near misses, road-border hits and red-light violations can change.
+  numbers of ticks, and the recorded acceleration is smoothed over 0.2 s to each side instead of two
+  frames. Recordings at 10 Hz are judged as before; at other rates the counts of strong brakes, near
+  misses, road-border hits and red-light violations, the harsh and gentle values of `gt_speed` and
+  the traces' `gt_accel_mps2` and `gt_accel_diff_mps2` can change. With frames stored 33,333,333 ns
+  apart (30 Hz), a turn-indicator interval counts from 9 frames instead of 10.
 
 ## 0.4.0 - 2026-12-23
 
