@@ -919,8 +919,9 @@ def test_anchor_list_requires_a_fixed_episode_duration(tmp_path):
 
 def test_an_episode_longer_than_the_recording_left_after_a_row_is_refused(tmp_path):
     """The list's last row has three recorded frames left: 0.3 s fits, and both rows roll out whole.
-    A longer episode is refused before any rollout, with the seconds asked for and left.
+    A longer episode is refused before the driver is built, with the seconds asked for and left.
     """
+    from e2e_devkit.common.errors import DevkitError
     from e2e_devkit.evaluation.closed_loop.job import build_job
     from tests.fixtures.datalist import identified
     from tests.fixtures.scene import N_FRAMES, window_manifest
@@ -937,8 +938,10 @@ def test_an_episode_longer_than_the_recording_left_after_a_row_is_refused(tmp_pa
     whole = source(0.3)
     batch = whole._roll_out(whole.rows(0, 1), MapResourceStore(max_maps=1), NO_TIMING, {})
     assert batch.results["frame_counts"].tolist() == [3, 3]
-    with pytest.raises(ValueError, match="episode_s is 0.4 s, but 1 of 2 rows .* shortest 0.3 s"):
-        source(0.4)
+    config = _rank_config(path) | {"driver": {"factory": "no_such_package:driver"}}
+    config["simulator"]["episode_s"] = 0.4
+    with pytest.raises(DevkitError, match="episode_s is 0.4 s, but 1 of 2 rows .* shortest 0.3 s"):
+        build_job(config, "cpu")
 
 
 def test_route_specific_ends_reject_rebuilt_recordings(tmp_path):
