@@ -172,7 +172,8 @@ def test_a_refusal_is_one_line_on_stderr_and_exit_2(monkeypatch, capsys):
     [
         (
             "datalist --catalog c --camera-names none --output l.json",
-            "--max-scenes=0 --limit-per-scene=-1 --center-stride=0 --workers=0 --max-ego-accel=nan",
+            "--max-scenes=0 --limit-per-scene=-1 --center-stride=0 --workers=0 --max-ego-accel=nan"
+            " --center-pair-period=1",
         ),
         ("database catalog build --root r --output-dir c", "--workers=-1"),
         ("database catalog prune --catalog c", "--keep=-1 --older-than=-1 --older-than=nan"),

@@ -133,7 +133,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--center-pair-period",
-        type=int,
+        type=at_least(2),
         default=None,
         help="keep the first two of every N accepted centres instead of all of "
         "them. Extended comfort needs one predecessor a planning cycle earlier, "
