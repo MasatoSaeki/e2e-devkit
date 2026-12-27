@@ -17,7 +17,7 @@ from t4scene.data.array_ops import to_numpy
 from t4scene.requirements import SceneRequirements
 
 from e2e_devkit.common.devices import resolve_device
-from e2e_devkit.common.timestamps import NOMINAL_INTERVAL_NS, grid_steps, s_to_ns
+from e2e_devkit.common.timestamps import NOMINAL_INTERVAL_NS, grid_steps, s_to_ns, span_steps
 from e2e_devkit.common.validation import require_float
 from e2e_devkit.data.plans import (
     plan_horizon_ns,
@@ -32,11 +32,7 @@ from e2e_devkit.evaluation.base.evaluator import (
     PlannerOutputRequirements,
 )
 from e2e_devkit.evaluation.defaults import DEFAULT_HORIZON_S
-from e2e_devkit.evaluation.evaluators.behavior.metrics import (
-    MetricEvaluation,
-    span_steps,
-    step_seconds,
-)
+from e2e_devkit.evaluation.evaluators.behavior.metrics import MetricEvaluation, step_seconds
 from e2e_devkit.geometry.angles import xy_yaw_to_xy_cos_sin
 from e2e_devkit.geometry.arrays import float64
 from e2e_devkit.geometry.polylines import poses_at_times

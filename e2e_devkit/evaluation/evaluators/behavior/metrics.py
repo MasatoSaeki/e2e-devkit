@@ -21,13 +21,11 @@ seconds, and reports that time, not a count of rows.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 import torch
 
-from e2e_devkit.common.timestamps import GRID_TOLERANCE_S, NS_PER_S, s_to_ns
+from e2e_devkit.common.timestamps import GRID_TOLERANCE_S, s_to_ns, span_steps
 from e2e_devkit.common.validation import require_float
 from e2e_devkit.geometry.angles import cos_sin_to_yaw, wrap_angle
 from e2e_devkit.geometry.boxes import box_clearance, box_corners, ego_box
@@ -59,15 +57,6 @@ def step_seconds(data: dict[str, torch.Tensor]) -> float:
     if not bool((steps == steps[0]).all()):
         raise ValueError("the rows of one metric call must share a Scene interval")
     return float(steps[0])
-
-
-def span_steps(span_s: Any, step_ns: int, rint: Callable[[Any], Any] = round) -> Any:
-    """The steps of `step_ns` in a time span or horizon [s]: the one rounding of both.
-
-    The nearest whole number, half to even, counted in integer nanoseconds: in floating point
-    3.15 / 0.1 is below 31.5. For a float64 tensor of spans, `rint` is `torch.round`; NaN stays NaN.
-    """
-    return rint(rint(span_s * NS_PER_S) / step_ns)
 
 
 def resolve_horizon_steps(horizon_s: float, total_steps: int, *, step_s: float, label: str) -> int:
@@ -413,7 +402,7 @@ def evaluate_object_avoidance(
     Rows are prediction steps of `step_s` unless `data` has `object_times_s` `(B, T)`: each row's
     observation time [s] from the anchor (the Scene path, which interpolates the prediction to
     those clocks). The judged rows are then those observed within the span (or horizon), not
-    the first `round(span / step_s)` rows, and there may be none. The time judged is then given in
+    the first `span_steps` rows, and there may be none. The time judged is then given in
     seconds, not counted in rows: the span (or horizon), within `data["object_window_s"]` `(B,)`
     (the window the rows were read over) when given. `data["neighbor_recorded"]` `(B,)`, when
     given, says a neighbour is recorded in the sample's future outside the rows given.
