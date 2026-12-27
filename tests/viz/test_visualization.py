@@ -264,7 +264,8 @@ class TestRenderedViews:
         driven = torch.tensor([[10.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
         rollouts = {"driver": (driven, 5.0, driven[:0, :2])}
         empty, drawn = (rollout_bev(s, rollouts, view_half_m=40.0) for s in (scene, with_car))
-        assert (drawn != empty).any()
+        # 25 m ahead of the plot centre (400, 415), at 8.25 px per metre.
+        assert (drawn[415, 606] != empty[415, 606]).any()
 
 
 def test_project_to_image_applies_distortion_and_depth_mask():
