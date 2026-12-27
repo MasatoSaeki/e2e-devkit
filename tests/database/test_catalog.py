@@ -395,13 +395,25 @@ class TestCheck:
         assert [p["table"] for p in found] == ["frame"]
         assert problem in found[0]["problem"]
 
-    def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog):
+    @pytest.mark.parametrize("column", [0, -1], ids=["the first column", "the last column"])
+    def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog, column):
+        import pyarrow.parquet as pq
+
         file = resolve(mutable_catalog) / "frame" / "00000.parquet"
+        footer = pq.read_metadata(file)
+        chunk = footer.row_group(0).column(column % footer.num_columns)
+        start = chunk.dictionary_page_offset or chunk.data_page_offset
         data = bytearray(file.read_bytes())
-        data[4:200] = b"\xff" * 196  # the first column chunk; the footer stays
+        data[start : start + chunk.total_compressed_size] = b"\xff" * chunk.total_compressed_size
         file.write_bytes(bytes(data))
         with open_catalog(mutable_catalog) as opened:
             assert {p["table"] for p in opened.check()["problems"]} == {"frame"}
+
+    def test_check_reports_a_missing_dataset_index(self, mutable_catalog):
+        (resolve(mutable_catalog) / "dataset" / "index.json").unlink()
+        with open_catalog(mutable_catalog) as opened:
+            problems = opened.check()["problems"]
+        assert problems == [{"table": "dataset/index.json", "problem": "the file is missing"}]
 
     def test_check_reports_an_unreadable_scene_table(self, mutable_catalog):
         (resolve(mutable_catalog) / "scene" / "00000.parquet").unlink()

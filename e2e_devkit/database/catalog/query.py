@@ -334,10 +334,10 @@ class Catalog:
     def check(self) -> dict:
         """Verify the published files are readable, complete and internally consistent.
 
-        Parquet carries its own footer checksums, so "is the file intact" is
-        answered by opening it. What this adds is the part no format can check:
-        that every table holds the rows the manifest records, and that every scene
-        a child row names exists.
+        It reads every column of every file, because DuckDB opens a file by its footer alone:
+        bytes that do not decode are reported, a changed value that still decodes is not. It also
+        checks that every table holds the rows the manifest records, that every scene a child row
+        names exists, and that the index the data lists bind is there.
         """
 
         problems = []
@@ -349,7 +349,9 @@ class Catalog:
             found = 0  # a build writes no directory for a table without rows
             if name in self.tables:
                 try:
-                    found = counts[name] = self.sql(f"SELECT count(*) FROM {name}")[0][0]
+                    # The hash of the rows is what makes DuckDB read their columns.
+                    read = self.sql(f"SELECT count(*), bit_xor(hash({name})) FROM {name}")
+                    found = counts[name] = read[0][0]
                 except Exception as failure:
                     problems.append({"table": name, "problem": str(failure)})
                     continue
@@ -370,6 +372,9 @@ class Catalog:
                 continue
             if orphans:
                 problems.append({"table": child, "problem": f"{orphans} rows name no scene"})
+        index = self.manifest.get("dataset_index")
+        if index and not (self.path / index).is_file():
+            problems.append({"table": index, "problem": "the file is missing"})
         return {"path": str(self.path), "rows": counts, "problems": problems}
 
     def counts(self) -> dict[str, int]:
