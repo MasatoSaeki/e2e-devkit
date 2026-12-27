@@ -178,7 +178,7 @@ def test_group_metrics_are_keyed_by_metric_name():
 
 
 def test_group_metrics_refuse_one_name_from_two_evaluators():
-    group = {"near": {"ade_m": {"mean": 0.4}}, "far": {"ade_m": {"mean": 1.9}}}
+    group = {"none": {"ade_m": None}, "near": {"ade_m": {"mean": 0.4}}, "far": {"ade_m": 1.9}}
     with pytest.raises(ValueError, match="evaluators 'near' and 'far' both report 'ade_m'"):
         group_metrics(group)
 

@@ -54,9 +54,12 @@ def group_metrics(group: Mapping[str, Any]) -> dict[str, float]:
 
     Each evaluator's aggregate is keyed by its full metric name.
 
-    :raises ValueError: for a metric name that two evaluators report, and for a nonfinite value.
+    :raises ValueError: for a metric name that two evaluators report, and for a nonfinite value. The
+        behavior evaluators all report ``success_rate_percent``: pass them one at a time, as
+        ``group_metrics({name: group[name]})``.
     """
     flat: dict[str, float] = {}
+    source: dict[str, str] = {}
     for evaluator, aggregate in group.items():
         for name, value in aggregate.items():
             if isinstance(value, Mapping):
@@ -66,11 +69,12 @@ def group_metrics(group: Mapping[str, Any]) -> dict[str, float]:
             if not isinstance(value, (int, float)):
                 continue
             if name in flat:
-                first = next(other for other in group if name in group[other])
-                raise ValueError(f"evaluators {first!r} and {evaluator!r} both report {name!r}")
+                raise ValueError(
+                    f"evaluators {source[name]!r} and {evaluator!r} both report {name!r}"
+                )
             if not math.isfinite(value):
                 raise ValueError(f"evaluator {evaluator!r} reports a nonfinite {name!r}")
-            flat[name] = float(value)
+            flat[name], source[name] = float(value), evaluator
     return flat
 
 
