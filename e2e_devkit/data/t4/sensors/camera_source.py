@@ -65,8 +65,8 @@ class CameraSource(ABC):
         """
         Decode one frame.
         :param frame_index: raw export frame number.
-        :return: ``[H, W, 3]`` uint8 RGB, read-only (copy it to edit), or ``None`` when the
-            frame is absent.
+        :return: ``[H, W, 3]`` uint8 RGB, read-only (copy it to edit it, or a tensor made
+            from it), or ``None`` when the frame is absent.
         """
 
     @abstractmethod
