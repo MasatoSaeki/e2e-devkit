@@ -36,8 +36,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--action",
         choices=("all", "merge"),
         default="all",
-        help="all: infer and score, and merge the results unless this is one rank of several"
-        " (default); merge: aggregate existing rank results",
+        help="all: infer and score, and merge the results unless this is one rank of several or its"
+        " launcher set WORLD_SIZE (default); merge: aggregate existing rank results",
     )
     add_run_options(parser)
 
