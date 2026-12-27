@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -806,6 +807,10 @@ def _read_rows(spec: Mapping[str, Any], path: Path) -> Tuple[RowView, List[str]]
         if not is_safe_scene_path(scene):
             raise ValueError(f"{path}: scene path must be relative and stay below root: {scene!r}")
         scenes.append(scene)
+    if len(set(scenes)) != len(scenes):
+        # The rows of the two entries could repeat each other unseen: the check compares entries.
+        repeated = Counter(scenes).most_common(1)[0][0]
+        raise ValueError(f"{path}: the scene table names {repeated!r} more than once")
 
     raw_runs = spec.get("runs", [])
     if not isinstance(raw_runs, list):

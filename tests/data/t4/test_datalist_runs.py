@@ -223,6 +223,15 @@ class TestOnDisk:
         with pytest.raises(ValueError, match="must be relative and stay below root"):
             load_data_list(bad)
 
+    def test_a_scene_table_that_names_a_scene_twice_is_refused(self, tmp_path):
+        """Its rows (A, 1) and (A, 1) come from two entries, which hides that they repeat."""
+        out = identified(root=tmp_path, rows=[(SCENE_A, 1)]).write(tmp_path / "l.json")
+        spec = json.loads(out.read_text(encoding="utf-8"))
+        spec.update(scenes=[SCENE_A] * 2, runs=[[0, 1, 2, 1], [1, 1, 2, 1]], n_scenes=2, n_rows=2)
+        out.write_text(json.dumps(spec), encoding="utf-8")
+        with pytest.raises(ValueError, match=f"names '{SCENE_A}' more than once"):
+            load_data_list(out)
+
     def test_the_scene_table_does_not_leak_into_the_manifest(self, tmp_path):
         out = identified(root=tmp_path, rows=[(SCENE_A, 1)]).write(tmp_path / "l.json")
         manifest = load_data_list(out).manifest
