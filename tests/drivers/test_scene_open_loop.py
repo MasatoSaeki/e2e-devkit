@@ -183,6 +183,14 @@ def test_the_constant_velocity_plan_is_in_the_axes_of_the_anchor_ego(anchor):
     np.testing.assert_allclose(plan.poses[0], future, atol=1e-6)
 
 
+def test_the_constant_velocity_baseline_refuses_an_unknown_heading_at_the_anchor():
+    poses = np.ma.array(np.zeros((2, 3)), mask=[[False] * 3, [False, False, True]])
+    ego = EgoSequence.from_planar(poses=poses, velocities=np.full((2, 2), 5.0))
+    scene = T4Scene(SceneMetadata("s"), np.array([0, 100_000_000], dtype=np.int64), 1, ego=ego)
+    with pytest.raises(ValueError, match="needs the ego heading at the anchor"):
+        constant_velocity_driver(3).drive(scene)
+
+
 def test_default_comparison_uses_only_recorded_future_coverage(scene):
     metrics = errors(planned(Planner(prediction(count=5)), scene), scene)
 
