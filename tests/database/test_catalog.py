@@ -440,7 +440,7 @@ class TestSqlCommand:
             ("SELECT scene_id AS a, scene_id AS a FROM scene WHERE scene_id = ?", ["1"], "a\ta"),
             ("WITH s AS (SELECT scene_id FROM scene) FROM s", [], "scene_id"),
             ("DESCRIBE scene", [], "column_name\tcolumn_type\tnull\tkey\tdefault\textra"),
-            ("PRAGMA version", [], "library_version\tsource_id\tcodename"),
+            ("PRAGMA table_info('scene')", [], "cid\tname\ttype\tnotnull\tdflt_value\tpk"),
         ],
     )
     def test_a_statement_that_reads_prints_its_column_names_and_rows(

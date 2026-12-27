@@ -14,8 +14,9 @@ show for it.
 
 ``where`` fragments are interpolated, because there is no other way to spell an
 arbitrary predicate.  A caller's statement runs only if it is a single one that
-reads, over files the caller can already read, so the blast radius of a hostile
-fragment is a slow query.
+reads, over files the caller can already read.  That guards against mistakes and
+is not a sandbox: DuckDB also counts a function that changes its settings, such
+as ``enable_logging``, as reading.
 """
 
 from __future__ import annotations
