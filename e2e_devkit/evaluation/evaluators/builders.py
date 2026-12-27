@@ -4,7 +4,7 @@ from collections.abc import Callable
 from importlib import import_module
 from typing import Any
 
-from e2e_devkit.common.errors import from_settings
+from e2e_devkit.common.errors import DevkitError, from_settings
 from e2e_devkit.common.validation import require_mapping, require_text
 from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluator
 from e2e_devkit.evaluation.base.evaluator import Evaluator
@@ -66,5 +66,8 @@ def build_evaluators(config: object) -> dict[str, Evaluator | EpisodeEvaluator]:
     for name, settings in evaluator_settings(config).items():
         kind = settings.pop("type")
         build: Callable[..., Evaluator | EpisodeEvaluator] = evaluator_class(kind)
-        result[name] = from_settings(build, settings, f"evaluators.{name}")
+        try:
+            result[name] = from_settings(build, settings, kind)
+        except DevkitError as error:
+            raise DevkitError(f"evaluators.{name}: {error}") from error
     return result

@@ -20,6 +20,7 @@ import yaml
 
 from e2e_devkit.common.artifact_io import (
     fingerprint,
+    json_value,
     read_csv_rows,
     stamp,
     write_csv_atomic,
@@ -35,7 +36,12 @@ from e2e_devkit.common.launch import (
     write_rank_record,
 )
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
-from e2e_devkit.common.validation import require_int, require_mapping, require_rank
+from e2e_devkit.common.validation import (
+    require_int,
+    require_mapping,
+    require_path_text,
+    require_rank,
+)
 from e2e_devkit.data.t4.datalists import (
     AnchorDataList,
     RangeDataList,
@@ -120,7 +126,12 @@ class PassRules:
         if unknown:
             raise ValueError(f"pass_conditions has unknown keys {sorted(unknown)}")
         default = require_mapping(spec.get("default", {}), "pass_conditions default")
-        groups = require_mapping(spec.get("groups", {}), "pass_conditions groups")
+        groups = {
+            name: require_mapping(values, f"pass_conditions groups.{name}")
+            for name, values in require_mapping(
+                spec.get("groups", {}), "pass_conditions groups"
+            ).items()
+        }
         for values in (default, *groups.values()):
             if set(values) - set(PASS_CHECKS):
                 raise ValueError(f"unknown pass checks {sorted(set(values) - set(PASS_CHECKS))}")
@@ -443,7 +454,7 @@ def _input_data_list(
     spec: Mapping[str, Any], simulator: Mapping[str, Any]
 ) -> AnchorDataList | RangeDataList:
     """The data list of the input, restricted to the rows the job runs."""
-    data_list = load_data_list(spec["data_list"])
+    data_list = load_data_list(require_path_text(spec["data_list"], "input.data_list"))
     if isinstance(data_list, RangeDataList):
         if "episode_s" in simulator or "center_stride" in spec:
             raise ValueError("explicit ranges already define starts and lengths")
@@ -536,26 +547,39 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
         executor = from_settings(
             ExecutorSpec, require_mapping(config.get("executor") or {}, "executor"), "executor"
         )
+        named_perturbations = config.get("perturbations") or [{}]
+        if not isinstance(named_perturbations, Sequence):
+            raise ValueError("perturbations must be a list")
         perturbations = tuple(
             from_settings(Perturbation, require_mapping(p, "perturbations item"), "perturbations")
-            for p in config.get("perturbations") or [{}]
+            for p in named_perturbations
         )
         episode_s = float(simulator["episode_s"]) if "episode_s" in simulator else None
         batch_size = require_int(
             spec.get("batch_size", SceneInput.batch_size), "batch_size", minimum=1
         )
         mining = MiningRules.read(config["mining"]) if "mining" in config else None
+        if mining is not None and mining.label is not None:
+            index = (
+                data_list.range_index if isinstance(data_list, RangeDataList) else data_list.dataset
+            )
+            mining.label.steps(index.interval_ns)
+        identity = inference_identity(driver_spec)
     built = build_driver(driver_spec, device=str(target))
     sensors = built.sensors
     scope = {
         "driver": dict(driver_spec),
-        "inference_identity": inference_identity(
-            driver_spec,
-            source={
-                "history_frames": built.requirements.history_frames,
-                "sensors": sensors.__dict__,
-            },
-        ),
+        "inference_identity": {
+            **identity,
+            "source": json_value(
+                {
+                    "history_frames": built.requirements.history_frames,
+                    "sensors": sensors.__dict__,
+                },
+                what="inference identity",
+                require_finite=True,
+            ),
+        },
         "executor": _executor_scope(executor),
         "center_stride": spec.get("center_stride"),
         "max_rows": spec.get("max_rows"),

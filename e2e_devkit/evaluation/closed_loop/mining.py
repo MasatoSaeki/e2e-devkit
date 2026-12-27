@@ -25,6 +25,7 @@ from typing import Any
 
 import torch
 
+from e2e_devkit.common.timestamps import grid_steps, s_to_ns
 from e2e_devkit.common.validation import require_float, require_int, require_mapping
 from e2e_devkit.evaluation.contacts.collisions import ContactKind
 from e2e_devkit.geometry.polylines import segment_lengths
@@ -64,6 +65,10 @@ class LabelRules:
                 minimum=0.0,
             ),
         )
+
+    def steps(self, interval_ns: int) -> int:
+        """The frames of a label at one frame every ``interval_ns``: its horizon on that grid, else ValueError."""
+        return grid_steps(s_to_ns(self.horizon_s), interval_ns, "mining.label.horizon_s")
 
 
 @dataclass(frozen=True)

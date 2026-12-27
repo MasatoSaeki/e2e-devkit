@@ -16,7 +16,7 @@ from e2e_devkit.common.errors import check_arguments
 from e2e_devkit.common.extras import require_extra
 from e2e_devkit.common.parallel import usable_cpus
 from e2e_devkit.common.timestamps import s_to_ns
-from e2e_devkit.common.validation import require_float
+from e2e_devkit.common.validation import require_float, require_mapping, require_text
 from e2e_devkit.geometry.angles import cos_sin_to_yaw, turn, yaw_to_cos_sin
 from e2e_devkit.geometry.transforms import pose_to_local, rotate
 from e2e_devkit.sim.batched.longitudinal import AutowareLongitudinal
@@ -610,6 +610,8 @@ class ExecutorSpec:
     params: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        require_text(self.name, "executor name")
+        require_mapping(self.params, "executor params")
         if self.name not in EXECUTORS:
             raise ValueError(f"unknown executor {self.name!r}; expected one of {sorted(EXECUTORS)}")
         check_arguments(EXECUTORS[self.name], self._arguments(None), f"executor {self.name!r}")

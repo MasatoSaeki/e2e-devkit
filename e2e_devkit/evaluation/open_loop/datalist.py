@@ -13,7 +13,7 @@ from t4scene import SceneMetadata, T4Scene
 from t4scene.protobuf import t4_scene_pb2 as pb
 
 from e2e_devkit.common.artifact_io import file_sha256, fingerprint, write_json_atomic
-from e2e_devkit.common.errors import DevkitError, refusing
+from e2e_devkit.common.errors import refusing
 from e2e_devkit.common.validation import require_int, require_mapping, require_text
 from e2e_devkit.data.t4.datalists import T4DataList
 from e2e_devkit.data.t4.references import AnchorRef, WindowRef
@@ -85,69 +85,71 @@ class OpenLoopDataList(T4DataList[OpenLoopCase]):
         map_cache_size: int = MAP_CACHE_SIZE,
         root: Path | None = None,
     ) -> None:
-        if root is None:
-            path = Path(cast("str | Path", path)).resolve()
-            root = path.parent
-            with refusing(path):
+        with refusing(path if root is None else "open-loop data list"):
+            if root is None:
+                path = Path(cast("str | Path", path)).resolve()
+                root = path.parent
                 spec = require_mapping(json.loads(path.read_text()), "open-loop data list")
-                if spec.get("format") != FORMAT:
-                    raise ValueError(f"expected {FORMAT} data list")
-        else:
-            spec = cast("dict[str, Any]", path)
-        cases = spec.get("cases")
-        if not isinstance(cases, list) or not cases:
-            raise DevkitError("expected nonempty open-loop cases")
-        history = require_int(
-            spec.get("history", SCORING_WINDOW_HISTORY_FRAMES), "history", minimum=1
-        )
-        future = require_int(spec.get("future", SCORING_WINDOW_FUTURE_FRAMES), "future", minimum=0)
-        self._spec = spec
-        self.sources: dict[str, SceneSource] = {}
-        self._rows: list[tuple[SceneSource, int, OpenLoopCase]] = []
-        self._ids: dict[str, int] = {}
-        seen = set()
-        try:
-            for name, entry in require_mapping(spec.get("datasets"), "datasets").items():
-                require_text(name, "dataset name")
-                entry = require_mapping(entry, "dataset")
-                index_path = (root / require_text(entry.get("path"), "dataset path")).resolve()
-                if file_sha256(index_path) != entry.get("sha256"):
-                    raise ValueError(f"{name}: dataset index changed")
-                self.sources[name] = SceneSource(
-                    index_path,
-                    validate=validate,
-                    map_cache_size=map_cache_size,
-                    history=history,
-                    future=future,
-                )
-            for item in cases:
-                row = require_mapping(item, "case")
-                if set(row) - {"anchor_row"} != {"id", "dataset", "scene_id"}:
-                    raise ValueError("expected id, dataset, scene_id and optional anchor_row")
-                case_id = require_text(row["id"], "case id")
-                key = require_text(row["dataset"], "dataset")
-                if key not in self.sources:
-                    raise ValueError(f"{case_id}: unknown dataset {key}")
-                source = self.sources[key]
-                scene_id = require_text(row["scene_id"], "scene_id")
-                anchor = (
-                    require_int(row["anchor_row"], "anchor_row", minimum=0)
-                    if "anchor_row" in row
-                    else None
-                )
-                ref = WindowRef(scene_id) if anchor is None else AnchorRef(scene_id, anchor)
-                case = OpenLoopCase(case_id, key, ref)
-                index = source.window_index(case.ref)
-                identity = (source.path, index, anchor)
-                if case_id in self._ids or identity in seen:
-                    raise ValueError(f"{case_id}: duplicate case or decision")
-                seen.add(identity)
-                self._ids[case_id] = len(self._rows)
-                self._rows.append((source, index, case))
-            self.rows = tuple(case for _, _, case in self._rows)
-        except Exception:
-            self.close()
-            raise
+            else:
+                spec = cast("dict[str, Any]", path)
+            if spec.get("format") != FORMAT:
+                raise ValueError(f"expected {FORMAT} data list")
+            cases = spec.get("cases")
+            if not isinstance(cases, list) or not cases:
+                raise ValueError("expected nonempty open-loop cases")
+            history = require_int(
+                spec.get("history", SCORING_WINDOW_HISTORY_FRAMES), "history", minimum=1
+            )
+            future = require_int(
+                spec.get("future", SCORING_WINDOW_FUTURE_FRAMES), "future", minimum=0
+            )
+            self._spec = spec
+            self.sources: dict[str, SceneSource] = {}
+            self._rows: list[tuple[SceneSource, int, OpenLoopCase]] = []
+            self._ids: dict[str, int] = {}
+            seen = set()
+            try:
+                for name, entry in require_mapping(spec.get("datasets"), "datasets").items():
+                    require_text(name, "dataset name")
+                    entry = require_mapping(entry, "dataset")
+                    index_path = (root / require_text(entry.get("path"), "dataset path")).resolve()
+                    if file_sha256(index_path) != entry.get("sha256"):
+                        raise ValueError(f"{name}: dataset index changed")
+                    self.sources[name] = SceneSource(
+                        index_path,
+                        validate=validate,
+                        map_cache_size=map_cache_size,
+                        history=history,
+                        future=future,
+                    )
+                for item in cases:
+                    row = require_mapping(item, "case")
+                    if set(row) - {"anchor_row"} != {"id", "dataset", "scene_id"}:
+                        raise ValueError("expected id, dataset, scene_id and optional anchor_row")
+                    case_id = require_text(row["id"], "case id")
+                    key = require_text(row["dataset"], "dataset")
+                    if key not in self.sources:
+                        raise ValueError(f"{case_id}: unknown dataset {key}")
+                    source = self.sources[key]
+                    scene_id = require_text(row["scene_id"], "scene_id")
+                    anchor = (
+                        require_int(row["anchor_row"], "anchor_row", minimum=0)
+                        if "anchor_row" in row
+                        else None
+                    )
+                    ref = WindowRef(scene_id) if anchor is None else AnchorRef(scene_id, anchor)
+                    case = OpenLoopCase(case_id, key, ref)
+                    index = source.window_index(case.ref)
+                    identity = (source.path, index, anchor)
+                    if case_id in self._ids or identity in seen:
+                        raise ValueError(f"{case_id}: duplicate case or decision")
+                    seen.add(identity)
+                    self._ids[case_id] = len(self._rows)
+                    self._rows.append((source, index, case))
+                self.rows = tuple(case for _, _, case in self._rows)
+            except Exception:
+                self.close()
+                raise
 
     @classmethod
     def load(cls, path: str | Path) -> OpenLoopDataList:

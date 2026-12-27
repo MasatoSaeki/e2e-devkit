@@ -62,9 +62,7 @@ def behavior_parameters(
     if unknown:
         raise ValueError(f"unknown {name} parameters: {sorted(unknown)}")
     parameters = {"horizon_s": DEFAULT_HORIZON_S, **defaults, **overrides}
-    horizon = parameters["horizon_s"]
-    if isinstance(horizon, bool) or not np.isfinite(horizon) or horizon <= 0:
-        raise ValueError("horizon_s must be positive and finite")
+    horizon = require_float(parameters["horizon_s"], "horizon_s", minimum=0.0, inclusive=False)
     grid_steps(s_to_ns(horizon), NOMINAL_INTERVAL_NS, "behavior horizon")
     for key, value in parameters.items():
         if (

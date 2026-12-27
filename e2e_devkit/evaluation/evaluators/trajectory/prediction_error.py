@@ -13,6 +13,7 @@ from e2e_devkit.common.timestamps import (
     ns_to_s,
     s_to_ns,
 )
+from e2e_devkit.common.validation import require_float
 from e2e_devkit.data.plans import (
     future_plans,
     plan_horizon_ns,
@@ -59,8 +60,9 @@ class PredictionErrorEvaluator(Evaluator):
         interval_s: float = NOMINAL_INTERVAL_S,
         miss_threshold_m: float = 2.0,
     ) -> None:
-        self.interval_ns = interval_to_ns(interval_s)
-        self.count = count = grid_steps(s_to_ns(horizon_s), self.interval_ns, "horizon")
+        self.interval_ns = interval_to_ns(require_float(interval_s, "interval_s"))
+        horizon_ns = s_to_ns(require_float(horizon_s, "horizon_s"))
+        self.count = count = grid_steps(horizon_ns, self.interval_ns, "horizon")
         self.config = TrajectoryErrorMetricConfig(
             miss_threshold_m=miss_threshold_m, target=(count, self.interval_ns)
         )

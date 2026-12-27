@@ -19,7 +19,8 @@ already read, so the blast radius of a hostile fragment is a slow query.
 
 from __future__ import annotations
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Union
 
@@ -73,6 +74,18 @@ def _bind(params: _Params) -> Any:
     """:return: parameters in the shape DuckDB wants."""
 
     return dict(params) if isinstance(params, Mapping) else list(params)
+
+
+@contextmanager
+def _refusing_statement() -> Iterator[None]:
+    """A statement DuckDB refuses, before it runs or while its rows are read, is refused with the first line of the error."""
+
+    import duckdb
+
+    try:
+        yield
+    except duckdb.Error as error:
+        raise DevkitError(str(error).partition("\n")[0]) from error
 
 
 #: Only ``agent_box`` is partitioned, so only it needs hive parsing.
@@ -162,14 +175,13 @@ class Catalog:
         )
 
     def _run(self, statement: str, params: _Params) -> duckdb.DuckDBPyConnection:
-        """Run a statement; one DuckDB refuses is refused with the first line of its error."""
-        import duckdb
+        """Run a statement; an empty one is refused."""
+        cursor = self._db.execute(statement, _bind(params))
+        if cursor is None:
+            raise DevkitError("the statement is empty")
+        return cursor
 
-        try:
-            return self._db.execute(statement, _bind(params))
-        except duckdb.Error as error:
-            raise DevkitError(str(error).partition("\n")[0]) from error
-
+    @_refusing_statement()
     def rows(self, statement: str, params: _Params = ()) -> list[dict]:
         """Run a statement and return dict rows.
 
@@ -188,6 +200,7 @@ class Catalog:
         rows = self.rows(statement, params)
         return rows[0] if rows else None
 
+    @_refusing_statement()
     def sql(self, statement: str, params: _Params = ()) -> list[tuple]:
         """Run a statement and return its rows.
 
@@ -198,6 +211,7 @@ class Catalog:
 
         return self._run(statement, params).fetchall()
 
+    @_refusing_statement()
     def columns(self, statement: str, params: _Params = ()) -> list[str]:
         """:return: the column names ``statement`` would produce."""
 

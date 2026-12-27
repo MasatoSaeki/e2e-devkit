@@ -14,7 +14,8 @@ from typing import Any
 from t4scene import PlanningOutput, SceneMetadata
 
 from e2e_devkit.common.devices import resolve_device
-from e2e_devkit.common.errors import DevkitError, check_arguments
+from e2e_devkit.common.errors import DevkitError, check_arguments, refusing
+from e2e_devkit.common.validation import require_mapping
 from e2e_devkit.data.contract import OsmResourceSource
 from e2e_devkit.drivers.contract import BindsMapResources, BindsRank, Closes, Driver
 from e2e_devkit.evaluation.base.episode_evaluator import (
@@ -45,7 +46,8 @@ def factory(spec: Mapping[str, Any], **overrides: Any) -> Any:
         if not hasattr(target, attribute):
             raise DevkitError(f"factory {path!r}: {module} has no {name}")
         target = getattr(target, attribute)
-    arguments = {**spec.get("kwargs", {}), **overrides}
+    with refusing(f"factory {path!r}"):
+        arguments = {**require_mapping(spec.get("kwargs", {}), "kwargs"), **overrides}
     check_arguments(target, arguments, f"factory {path!r}")
     return target(**arguments)
 

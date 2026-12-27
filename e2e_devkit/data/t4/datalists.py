@@ -134,7 +134,8 @@ class RangeDataList(T4DataList[RangeRef]):
     @classmethod
     def load(cls, path: str | Path) -> RangeDataList:
         path = Path(path).resolve()
-        return cls.from_spec(_read_data_list_spec(path), path)
+        with refusing(path):
+            return cls.from_spec(_read_data_list_spec(path), path)
 
     @classmethod
     def from_spec(cls, spec: Mapping, path: Path) -> RangeDataList:
@@ -328,7 +329,8 @@ class AnchorDataList(T4DataList[Row]):
     @classmethod
     def load(cls, path: str | Path) -> AnchorDataList:
         path = Path(path)
-        return data_list_from_spec(_read_data_list_spec(path), path)
+        with refusing(path):
+            return data_list_from_spec(_read_data_list_spec(path), path)
 
     def map_key(self, scene: str) -> str | None:
         return self.dataset[scene].get("map_id")

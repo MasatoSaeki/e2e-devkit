@@ -18,7 +18,7 @@ from t4scene.protobuf import t4_scene_pb2 as pb
 
 from e2e_devkit.common.artifact_io import fingerprint
 from e2e_devkit.common.errors import DevkitError, refusing
-from e2e_devkit.common.validation import require_bool, require_int, require_text
+from e2e_devkit.common.validation import require_bool, require_int, require_path_text, require_text
 from e2e_devkit.data.scene_fields import requested_fields
 from e2e_devkit.data.t4.associations import validate_map_associations
 from e2e_devkit.data.t4.datalists import (
@@ -141,71 +141,72 @@ class SceneSource:
         validate: bool = True,
         map_cache_size: int = MAP_CACHE_SIZE,
     ) -> None:
-        require_bool(validate, "validate")
-        self._reanchor = require_bool(reanchor, "reanchor")
-        self._index: Optional[bytes] = None
-        with refusing(path):
+        given = isinstance(path, (AnchorDataList, RangeDataList))
+        with refusing("the data list" if given else path):
+            require_bool(validate, "validate")
+            self._reanchor = require_bool(reanchor, "reanchor")
+            self._index: Optional[bytes] = None
             content, data_list = self._load_selection(path)
-        index_root = Path() if self.path is None else self.path.parent
-        dataset: RangeIndex | None
-        if isinstance(data_list, RangeDataList):
-            dataset = data_list.range_index
-        elif isinstance(data_list, AnchorDataList):
-            dataset = data_list.dataset
-        else:
-            dataset = None
-        if dataset is None:
-            self._root = (
-                storage_root(self.path, content)
-                if self.path is not None and data_list is None
-                else index_root
+            index_root = Path() if self.path is None else self.path.parent
+            dataset: RangeIndex | None
+            if isinstance(data_list, RangeDataList):
+                dataset = data_list.range_index
+            elif isinstance(data_list, AnchorDataList):
+                dataset = data_list.dataset
+            else:
+                dataset = None
+            if dataset is None:
+                self._root = (
+                    storage_root(self.path, content)
+                    if self.path is not None and data_list is None
+                    else index_root
+                )
+                self.metadata = dataset_metadata(index_root, content)
+                self._maps = map_paths(content)
+                self._osm_companions = osm_companions(content, self._maps)
+            else:
+                self._root = dataset.root
+                self.metadata = dataset.metadata
+                self._maps = dataset.maps
+                self._osm_companions = dataset.osm_companions
+            self.validate = validate
+            self._map_cache_size = map_cache_size
+            self._resources = MapResourceStore(max_maps=map_cache_size)
+            self._range_mode = self.metadata.get("profile", {}).get("mode") == "range"
+            # An index of anchors alone has no stored windows; one without anchors lists its
+            # stored windows, even none.
+            self._samples: List[dict] = stored_samples(
+                content, profile=self.metadata.get("profile"), anchors=data_list is not None
             )
-            self.metadata = dataset_metadata(index_root, content)
-            self._maps = map_paths(content)
-            self._osm_companions = osm_companions(content, self._maps)
-        else:
-            self._root = dataset.root
-            self.metadata = dataset.metadata
-            self._maps = dataset.maps
-            self._osm_companions = dataset.osm_companions
-        self.validate = validate
-        self._map_cache_size = map_cache_size
-        self._resources = MapResourceStore(max_maps=map_cache_size)
-        self._range_mode = self.metadata.get("profile", {}).get("mode") == "range"
-        # An index of anchors alone has no stored windows; one without anchors lists its
-        # stored windows, even none.
-        self._samples: List[dict] = stored_samples(
-            content, profile=self.metadata.get("profile"), anchors=data_list is not None
-        )
-        self._metadata = tuple(sample_metadata(row) for row in self._samples)
-        self._by_id = {m.scene_id: i for i, m in enumerate(self._metadata)}
-        if len(self._by_id) != len(self._samples):
-            raise ValueError("duplicate Scene IDs")
-        for row in self._samples:
-            if row.get("map_id") is not None and row["map_id"] not in self._maps:
-                raise ValueError("sample references an unregistered map")
+            self._metadata = tuple(sample_metadata(row) for row in self._samples)
+            self._by_id = {m.scene_id: i for i, m in enumerate(self._metadata)}
+            if len(self._by_id) != len(self._samples):
+                raise ValueError("duplicate Scene IDs")
+            for row in self._samples:
+                if row.get("map_id") is not None and row["map_id"] not in self._maps:
+                    raise ValueError("sample references an unregistered map")
 
-        self.data_list = data_list
+            self.data_list = data_list
 
-        # Only anchors are cut by a window; stored windows are read as stored.
-        spec = (
-            data_list.temporal
-            if isinstance(data_list, AnchorDataList) and None in (history, future)
-            else None
-        )
-        self.history = require_int(
-            (1 if spec is None else spec.history_span + 1) if history is None else history,
-            "history",
-            minimum=1,
-        )
-        self.future = require_int(
-            (0 if spec is None else spec.future_span) if future is None else future,
-            "future",
-            minimum=0,
-        )
-        self.sensors = sensors
-        self._tag_index = TagIndex(scene_tags)
-        self.scene_cache_size = require_int(scene_cache_size, "scene_cache_size", minimum=1)
+            # Only anchors are cut by a window; stored windows are read as stored.
+            spec = (
+                data_list.temporal
+                if isinstance(data_list, AnchorDataList) and None in (history, future)
+                else None
+            )
+            self.history = require_int(
+                (1 if spec is None else spec.history_span + 1) if history is None else history,
+                "history",
+                minimum=1,
+            )
+            self.future = require_int(
+                (0 if spec is None else spec.future_span) if future is None else future,
+                "future",
+                minimum=0,
+            )
+            self.sensors = sensors
+            self._tag_index = TagIndex(scene_tags)
+            self.scene_cache_size = require_int(scene_cache_size, "scene_cache_size", minimum=1)
         self._recordings = frozenset(() if data_list is None else data_list.scene_dirs)
         self._stored: "OrderedDict[str, StoredScene]" = OrderedDict()
         self._map_keys: Dict[str, Optional[str]] = {}
@@ -226,7 +227,7 @@ class SceneSource:
             data_list: Optional[AnchorDataList | RangeDataList] = path
             self.path = None if path.path is None else Path(path.path).resolve()
         else:
-            self.path = Path(path).resolve()
+            self.path = Path(require_path_text(path, "path")).resolve()
             if self.path.is_dir():
                 self.path = self.path / "index.json"
             self._index = self.path.read_bytes()
