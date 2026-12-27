@@ -405,16 +405,16 @@ def test_scenes_with_their_own_neighbours_and_clocks_are_scored_in_one_call_as_e
         EvaluatorInput(planning_scene=value, planner_output=prediction(speed), span_s=span)
         for value in scenes
         for speed in (0.0, 1.0, 6.0)
-        for span in (None, 3.0)
+        for span in (None, 2.0, 3.0)
     ]
     evaluator = ObjectAvoidanceEvaluator(device=device)
     expected = [json.dumps(encode(evaluator.evaluate(item)), sort_keys=True) for item in inputs]
     calls = []
     evaluator.function = lambda *args, **kwargs: (
-        calls.append(1) or evaluate_object_avoidance(*args, **kwargs)
+        calls.append(args[0].device.type) or evaluate_object_avoidance(*args, **kwargs)
     )
     results = evaluator.evaluate_batch(inputs)
     assert [json.dumps(encode(result), sort_keys=True) for result in results] == expected
-    assert len(calls) == 2  # one per grid: the 8 s horizon and the 3 s span
+    assert calls == [device] * 3  # one per grid: the 8 s horizon and the 2 s and 3 s spans
     details = [r.diagnostics["object_avoidance"]["details"]["object_avoidance"] for r in results]
     assert {detail["status_code"] for detail in details} == {0, 1, 2}
