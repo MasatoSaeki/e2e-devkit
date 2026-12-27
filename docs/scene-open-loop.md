@@ -609,8 +609,9 @@ are requested.
 Without `sample_metadata`, the Source must first provide the union of all configured
 evaluator fields; the policy then selects evaluators from the returned Scene's
 metadata. When the callable raises, that is recorded as a preparation error for that
-sample. A return value that is not `CaseOptions`, or that names an unknown evaluator,
-stops the run.
+sample. Arguments that `CaseOptions` itself refuses, such as an empty list, raise in the
+callable, so they fail the sample. A return value that is not `CaseOptions`, or that names
+an unknown evaluator, stops the run.
 
 Policy output names are persisted in the case metadata, so merging
 uses the decisions made during evaluation. Merge does not instantiate or invoke
