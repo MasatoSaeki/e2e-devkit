@@ -69,7 +69,10 @@ def test_a_job_config_is_checked_before_anything_is_built(config: dict, message:
         ("simulator", {"episode_s": math.nan}, "episode_s must be finite"),
         ("simulator", {"goal_reach_m": -1}, "goal_reach_m must be at least 0"),
         ("simulator", {"goal_reach_m": math.nan}, "goal_reach_m must be finite"),
+        ("simulator", {"episode_s": "2e1"}, "episode_s must be a finite number"),
         ("mining", {"moving_mps": math.nan}, "moving_mps must be finite"),
+        ("mining", {"border_margin_m": "0.05"}, "border_margin_m must be a finite number"),
+        ("mining", {"border_margin_m": None}, "border_margin_m must be a finite number"),
     ],
 )
 def test_an_impossible_number_is_refused_before_the_driver_is_built(
@@ -93,3 +96,5 @@ def test_a_perturbation_names_known_fields_and_defaults_to_none() -> None:
     assert Perturbation(start_lateral_m=0.5).steering_bias_rad == 0.0
     with pytest.raises(TypeError):
         Perturbation(typo=1)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="perturbations steering_bias_rad must be finite"):
+        Perturbation(steering_bias_rad=math.nan)

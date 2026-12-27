@@ -21,8 +21,10 @@ What users of the devkit will notice in each release, newest first.
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
 - `evaluate-closed-loop` refuses a config whose pass check is not `true` or `false` (the text
-  `"false"` counted as `true`), whose `simulator.episode_s` is not positive, or whose
-  `simulator.goal_reach_m` or `mining.moving_mps` is negative or not a number.
+  `"false"` counted as `true`), whose `simulator.episode_s` is not positive, whose
+  `simulator.goal_reach_m` or `mining.moving_mps` is negative, or whose `perturbations` are not
+  finite. It also refuses these numbers, and `mining.border_margin_m`, when they are written as text,
+  which used to work. That includes `2e1` without quotes: YAML reads it as text, so write `20`.
 
 ## 0.4.0 - 2026-12-23
 
