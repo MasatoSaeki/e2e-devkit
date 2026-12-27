@@ -240,9 +240,10 @@ def build(
     tag_sets = [tag_set for directory in tag_dirs for tag_set in read_tag_sets(directory)]
     scene_dirs = enumerate_scenes(root, globs, exclude=exclude)
     if not scene_dirs:
+        given = [f" {k} {list(v)}" for k, v in (("globs", globs), ("excludes", exclude)) if v]
         raise FileNotFoundError(
             f"no scene (a directory holding t4scene/manifest.json) under {root}"
-            f" with globs {globs} and exclude {exclude}"
+            + (" with" + " and".join(given) if given else "")
         )
     logger.info("scanning %d scenes with %d worker(s)", len(scene_dirs), workers)
 
