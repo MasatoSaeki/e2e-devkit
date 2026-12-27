@@ -275,8 +275,8 @@ def test_a_data_list_window_rewritten_at_the_same_path_is_another_input(tmp_path
 
 
 def test_a_stored_window_replaced_under_an_unchanged_list_is_another_input(tmp_path):
-    """`validate: false` does not check the payload against the index, so the snapshot has to see
-    it.
+    """`validate: false` does not check the payload against the index. The snapshot sees a payload of
+    another size.
     """
     data = tmp_path / "data"
     index = _two_windows(data)
