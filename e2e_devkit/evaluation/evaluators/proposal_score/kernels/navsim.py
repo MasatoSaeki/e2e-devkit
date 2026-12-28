@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from typing import Any, Collection, Optional, Sequence, cast
+from typing import Any, Collection, Mapping, Optional, Sequence, cast
 
 import numpy as np
 import torch
@@ -465,23 +465,37 @@ def _score_batch_values(
         context.required_metrics,
         model_comfort,
     )
-    human_values: dict[str, torch.Tensor] = {}
-    if context.needs_human_filter:
+    model_host = _host_values(model_values, len(prepared))
+    # The filter forgives a component the plan loses when the recorded drive loses it too, so the
+    # recorded drive is scored only beside a plan that loses one.
+    human_host: list[dict[str, float]] = [{} for _ in prepared]
+    rows = [index for index, values in enumerate(model_host) if _loses_a_component(values)]
+    if context.needs_human_filter and rows:
+        if human is None:
+            raise ValueError("the human filter requires a human reference plan")
         human_values = _components(
-            human if human is not None else plan,
-            human_states,
-            prepared,
+            human[rows],
+            None if human_states is None else human_states[rows],
+            [prepared[row] for row in rows],
             config,
-            human,
+            human[rows],
             context.required_metrics,
-            human_comfort,
+            None if human_comfort is None else human_comfort[rows],
         )
+        for row, values in zip(rows, _host_values(human_values, len(rows)), strict=True):
+            human_host[row] = values
     extended_values = _extended_comfort_values(
         plan, model_states, previous_states, prepared, context, config
     )
-    count = len(prepared)
-    human_host = _host_values(human_values, count) if context.needs_human_filter else []
-    return _host_values(model_values, count), human_host, extended_values
+    return model_host, human_host, extended_values
+
+
+def _loses_a_component(values: Mapping[str, float]) -> bool:
+    """Whether a plan has less than full marks in a component the human filter can forgive.
+
+    An unknown (NaN) component stays unknown, and the recorded drive's progress along itself is full.
+    """
+    return any(value < 1.0 for name, value in values.items() if name != "ego_progress")
 
 
 def _host_values(values: dict[str, torch.Tensor], count: int) -> list[dict[str, float]]:

@@ -28,6 +28,7 @@ from t4scene.data.traffic_light import SignalState, TrafficLightSequence
 from t4scene.taxonomy import PerceptionLabelV1
 
 from e2e_devkit.evaluation.evaluators.proposal_score.constants import PDM_HORIZON_FRAMES
+from e2e_devkit.evaluation.evaluators.proposal_score.kernels import navsim
 from e2e_devkit.evaluation.evaluators.proposal_score.scorer import T4NavSimScorer
 from e2e_devkit.evaluation.evaluators.proposal_score.types import (
     NAVSIM_AGGREGATION,
@@ -147,13 +148,8 @@ def _plan(scene, lateral_offset_m: float = 0.0) -> PlanningOutput:
     return plan_of(poses)
 
 
-def test_the_human_filter_moves_components_not_just_the_score():
-    """v2 cancels a penalty the recorded human also incurs; v1 has no such filter.
-
-    The human drives at 5 m/s and brakes to a stop just behind a standing car: no contact, but a
-    time to collision under the bound. The same plan then differs in the component between the
-    versions, not only in the aggregation.
-    """
+def _scene_ending_behind_a_car():
+    """A green light, and a human at 5 m/s who brakes to a stop just behind a standing car: no contact, but a time to collision under the bound."""
     scene = scene_with_native_map()
     rows = len(scene.timestamps_ns)
     times = (np.arange(rows) - scene.current_index) * 0.1
@@ -166,8 +162,7 @@ def test_the_human_filter_moves_components_not_just_the_score():
     scene.traffic_lights = TrafficLightSequence.from_frames(
         [lights(light, SignalState.GREEN)] * rows
     )
-    plan = _plan(scene)
-    ego_front = plan.poses[0][-1][0] + scene.ego.shape.base_link_to_front
+    ego_front = _plan(scene).poses[0][-1][0] + scene.ego.shape.base_link_to_front
     car = Objects(
         boxes=BoxObjects(
             positions=np.array([[ego_front + 0.4 + 4.0 / 2, 0.0, 0.0]]),
@@ -179,6 +174,17 @@ def test_the_human_filter_moves_components_not_just_the_score():
         )
     )
     scene.annotations = ObjectSequence.from_frames([car] * rows)
+    return scene
+
+
+def test_the_human_filter_moves_components_not_just_the_score():
+    """v2 cancels a penalty the recorded human also incurs; v1 has no such filter.
+
+    The same plan then differs in that component between the versions, not only in the
+    aggregation.
+    """
+    scene = _scene_ending_behind_a_car()
+    plan = _plan(scene)
 
     def score(version, **settings):
         config = T4NavSimScorerConfig(version=version, device="cpu", **settings)
@@ -189,6 +195,36 @@ def test_the_human_filter_moves_components_not_just_the_score():
     assert raw["no_at_fault_collisions"] == 1.0
     assert (raw[ttc], filtered[ttc], v1[ttc]) == (0.0, 1.0, 0.0)
     assert {k for k in raw if raw[k] != pytest.approx(filtered[k], nan_ok=True)} == {ttc, "score"}
+
+
+def test_the_recorded_drive_is_scored_only_beside_a_plan_that_loses_a_component(monkeypatch):
+    """A plan with full marks leaves the human filter nothing to forgive; the others keep their own drive."""
+    behind, clear = _scene_ending_behind_a_car(), _scene_ending_behind_a_car()
+    clear.annotations.values.boxes.positions[:, 0] += 500.0
+    scenes = [clear, behind, behind, clear]
+    plans = [_plan(scene) for scene in scenes]
+    # The third plan loses its time to collision, but its human drives slowly and does not.
+    slow = plan_of(np.asarray(recorded_future(behind, PDM_HORIZON_FRAMES, 0.1)) * [0.2, 0.2, 1.0])
+    humans = [None, None, slow, None]
+    scorer = T4NavSimScorer(T4NavSimScorerConfig(version="v2", device="cpu"))
+    alone = [
+        scorer.score(plan, scene, human_plan=human).values
+        for plan, scene, human in zip(plans, scenes, humans, strict=True)
+    ]
+
+    scored, components = [], navsim._components
+    monkeypatch.setattr(
+        navsim,
+        "_components",
+        lambda poses, *rest: scored.append(len(poses)) or components(poses, *rest),
+    )
+    together = scorer.score_batch(plans, scenes, human_plans=humans)
+    assert scored == [4, 2]  # the plans, then the two recorded drives that matter
+    for result, expected in zip(together, alone, strict=True):
+        assert result.values == pytest.approx(expected, nan_ok=True, abs=0, rel=0)
+        assert result.metadata["human_filter_applied"] == 1.0
+    ttc = [result.values["time_to_collision_within_bound"] for result in together]
+    assert ttc == [1.0, 1.0, 0.0, 1.0]
 
 
 @pytest.mark.data
