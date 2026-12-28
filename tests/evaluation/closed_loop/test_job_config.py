@@ -1,10 +1,13 @@
 """The closed-loop job's config: its pass rules and what it refuses."""
 
+import math
+
 import pytest
 
 pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
 
 from e2e_devkit.evaluation.closed_loop.job import PassRules, build_job
+from tests.fixtures.closed_loop import closed_loop_listing
 
 
 def test_without_pass_conditions_the_packaged_per_group_table_applies() -> None:
@@ -22,6 +25,19 @@ def test_a_pass_rule_names_only_known_checks() -> None:
         PassRules.read({"default": {"speed": True}})
     with pytest.raises(ValueError, match="unknown keys"):
         PassRules.read({"defaults": {}})
+
+
+@pytest.mark.parametrize(
+    ("spec", "key"),
+    [
+        ({"default": {"collision": "false"}}, "default.collision"),
+        ({"groups": {"departure": {"collision": 0}}}, "groups.departure.collision"),
+    ],
+)
+def test_a_pass_rule_is_true_or_false(spec: dict, key: str) -> None:
+    """The text "false" is not read as true, and the message names the key."""
+    with pytest.raises(ValueError, match=f"pass_conditions {key} must be a boolean"):
+        PassRules.read(spec)
 
 
 @pytest.mark.parametrize(
@@ -45,6 +61,34 @@ def test_a_job_config_is_checked_before_anything_is_built(config: dict, message:
         build_job(config, "cpu")
 
 
+@pytest.mark.parametrize(
+    ("block", "values", "message"),
+    [
+        ("simulator", {"episode_s": 0}, "episode_s must be positive"),
+        ("simulator", {"episode_s": -1.0}, "episode_s must be positive"),
+        ("simulator", {"episode_s": math.nan}, "episode_s must be finite"),
+        ("simulator", {"goal_reach_m": -1}, "goal_reach_m must be at least 0"),
+        ("simulator", {"goal_reach_m": math.nan}, "goal_reach_m must be finite"),
+        ("simulator", {"episode_s": "2e1"}, "episode_s must be a finite number"),
+        ("mining", {"moving_mps": math.nan}, "moving_mps must be finite"),
+        ("mining", {"border_margin_m": "0.05"}, "border_margin_m must be a finite number"),
+        ("mining", {"border_margin_m": None}, "border_margin_m must be a finite number"),
+    ],
+)
+def test_an_impossible_number_is_refused_before_the_driver_is_built(
+    tmp_path, block: str, values: dict, message: str
+) -> None:
+    closed_loop_listing(tmp_path, 1).write(tmp_path / "list.json")
+    config = {
+        "input": {"data_list": str(tmp_path / "list.json")},
+        "driver": {"factory": "no_such_package:driver"},
+        "simulator": {"episode_s": 0.4},
+    }
+    config[block] = {**config.get(block, {}), **values}
+    with pytest.raises(ValueError, match=message):
+        build_job(config, "cpu")
+
+
 def test_a_perturbation_names_known_fields_and_defaults_to_none() -> None:
     from e2e_devkit.evaluation.closed_loop.rollout import Perturbation
 
@@ -52,3 +96,5 @@ def test_a_perturbation_names_known_fields_and_defaults_to_none() -> None:
     assert Perturbation(start_lateral_m=0.5).steering_bias_rad == 0.0
     with pytest.raises(TypeError):
         Perturbation(typo=1)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="perturbations steering_bias_rad must be finite"):
+        Perturbation(steering_bias_rad=math.nan)

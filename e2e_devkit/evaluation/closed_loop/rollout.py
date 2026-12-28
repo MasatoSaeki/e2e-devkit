@@ -25,7 +25,7 @@ from e2e_devkit.common.artifact_io import fingerprint
 from e2e_devkit.common.launch import input_record
 from e2e_devkit.common.timestamps import grid_steps, s_to_ns
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
-from e2e_devkit.common.validation import require_mapping
+from e2e_devkit.common.validation import require_float, require_mapping
 from e2e_devkit.data.t4.datalists import AnchorDataList, RangeDataList, list_snapshot
 from e2e_devkit.data.t4.index import RangeIndex
 from e2e_devkit.data.t4.stored import NO_SENSORS, SensorRequest, StoredScene
@@ -137,6 +137,10 @@ class Perturbation:
     steering_bias_rad: float = 0.0
     observed_speed_lag_s: float = 0.0
     observed_accel_lag_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            require_float(value, f"perturbations {name}")
 
 
 def _batches(
