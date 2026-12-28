@@ -1540,10 +1540,33 @@ def test_an_infinite_value_in_a_rank_is_refused_before_anything_is_published(tmp
     row = json.loads(rows.read_text())
     row["road_border"]["clearance_p5_m"] = float("inf")
     rows.write_text(json.dumps(row) + "\n")
-    files = sorted(run.rglob("*"))
+    earlier = tmp_path / "merged/rollouts/driver/earlier.rollout.jsonl"
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text("{}")
+    files = sorted(tmp_path.rglob("*"))
+    for output in (run, tmp_path / "merged"):
+        with pytest.raises(ValueError, match="not JSON compliant"):
+            merge_ranks([run], output)
+    assert sorted(tmp_path.rglob("*")) == files
+
+
+def test_a_rank_refuses_to_write_an_infinite_value(tmp_path, monkeypatch):
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop import job
+    from tests.fixtures.closed_loop import closed_loop_listing
+
+    listing, score = tmp_path / "list.json", job.closed_loop_rows
+
+    def infinite(*args):
+        rows, sidecars = score(*args)
+        rows[0]["progress_m"] = float("inf")
+        return rows, sidecars
+
+    monkeypatch.setattr(job, "closed_loop_rows", infinite)
+    closed_loop_listing(tmp_path, 1).write(listing)
+    source, rules = job.build_job(_rank_config(listing), "cpu")
     with pytest.raises(ValueError, match="not JSON compliant"):
-        merge_ranks([run], run)
-    assert sorted(run.rglob("*")) == files
+        job.run_rank(source, rules, tmp_path / "run", 0, 1)
 
 
 def test_a_run_with_no_finished_rollout_reports_null_rates(tmp_path, monkeypatch):

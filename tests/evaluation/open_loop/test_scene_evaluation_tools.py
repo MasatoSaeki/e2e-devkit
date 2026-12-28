@@ -1104,6 +1104,20 @@ def test_current_route_ignores_a_point_only_lane_nearer_than_a_drivable_lane():
     assert not route_chain(lanes[:, :1]).found.any()
 
 
+def test_route_chain_leaves_out_nonfinite_points():
+    """The lane goes on without them; a lane of one finite point has no segment."""
+    from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
+
+    nan = float("nan")
+    lanes = torch.tensor(
+        [[[[-5.0, 0.0], [nan, 0.0], [5.0, 0.0]], [[nan, 1.0], [6.0, 0.0], [nan, 0.0]]]]
+    )
+    chain = route_chain(lanes)
+    assert chain.starts[0].tolist() == [[-5.0, 0.0]] and chain.ends[0].tolist() == [[5.0, 0.0]]
+    assert chain.found.tolist() == [True]
+    assert not route_chain(lanes[:, 1:]).found.any()
+
+
 def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap():
     from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
 
@@ -1967,6 +1981,14 @@ def test_rank_visualizations_survive_relocation(tmp_path, monkeypatch, absolute_
     config = replace(config, output=str(moved) if absolute_output else "results")
     with pytest.raises(DevkitError, match=r"different runs; .*'rank-0': \['driver'\], 'rank-1'"):
         job.merge(replace(config, driver={"different": True}))
+    # Settings are blamed only where they made another run, not where they are written otherwise.
+    summary = moved / "rank-1/summary.json"
+    recorded = summary.read_text()
+    summary.write_text(json.dumps({**json.loads(recorded), "devkit": "another"}))
+    spelled = {"departure": {"type": "departure", "horizon_s": 5}}
+    with pytest.raises(ValueError, match="different devkits .* rerun them on one$"):
+        job.merge(replace(config, evaluators=spelled))
+    summary.write_text(recorded)
     report = job.merge(config)
     assert report["completed"] == 2 and report["errors"] == 0
     records = [

@@ -398,10 +398,11 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
 def _changed_settings(config: SceneOpenLoopConfig, folder: Path) -> list[str]:
     """The settings that the rank of ``folder`` ran with another value than ``config`` has.
 
-    None are known without the rank's ``config.json``.
+    None when the rank's record is of the run of ``config``, whose settings may be written
+    otherwise, and none are known without the rank's ``config.json``.
     """
     ran = read_mapping(folder / "config.json")
-    if not ran:
+    if not ran or read_mapping(folder / "summary.json").get("run") == config_fingerprint(config):
         return []
     return [
         name

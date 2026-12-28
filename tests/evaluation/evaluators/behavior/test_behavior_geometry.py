@@ -1174,5 +1174,5 @@ def test_scored_steps_keep_the_lane_s_last_segment_and_take_no_predictions():
     ],
 )
 def test_a_zero_the_rule_cannot_use_is_refused_when_the_evaluator_is_built(evaluator, name):
-    with pytest.raises(ValueError, match=name):
+    with pytest.raises(ValueError, match=f"{name} must be positive"):
         evaluator(**{name: 0})

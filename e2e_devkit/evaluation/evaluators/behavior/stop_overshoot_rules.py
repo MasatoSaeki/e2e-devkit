@@ -104,8 +104,8 @@ def route_chain(route_lanes: torch.Tensor) -> RouteChain:
 
     The nearest lane is found by its nearest segment, over the lanes with a segment longer than
     `MIN_SEGMENT_M`. It is chained with the following such lanes that start or end within
-    `ROUTE_CHAIN_GAP_M` of the chain's end; a lane that ends there is reversed. A sample without
-    a usable lane, or with a non-finite point on one, has no chain (`found` False).
+    `ROUTE_CHAIN_GAP_M` of the chain's end; a lane that ends there is reversed. Non-finite points
+    are left out. A sample without a usable lane has no chain (`found` False).
     """
     points = route_lanes[..., :2].double()
     valid = torch.isfinite(points).all(dim=-1)
@@ -126,8 +126,7 @@ def route_chain(route_lanes: torch.Tensor) -> RouteChain:
     segment_ok = slot[:-1] < (counts - 1)[..., None]
     steps = torch.linalg.vector_norm(points[..., 1:, :] - points[..., :-1, :], dim=-1)
     usable = (segment_ok & (steps > MIN_SEGMENT_M)).any(dim=-1)
-    finite = (torch.isfinite(points).all(dim=-1) | (slot >= counts[..., None])).all(dim=-1)
-    found = usable.any(dim=-1) & ~(usable & ~finite).any(dim=-1)
+    found = usable.any(dim=-1)
 
     _, distance = segment_projection(
         points.new_zeros(batch, 1, 2),

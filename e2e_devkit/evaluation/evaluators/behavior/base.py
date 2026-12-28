@@ -74,9 +74,10 @@ def behavior_parameters(
             or not isinstance(value, (int, float))
             or not np.isfinite(value)
             or value < 0
-            or (value == 0 and key in positive)
         ):
             raise ValueError(f"invalid behavior parameter: {key}")
+        if value == 0 and key in positive:
+            raise ValueError(f"behavior parameter {key} must be positive")
     return parameters
 
 

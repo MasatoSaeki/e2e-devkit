@@ -70,11 +70,10 @@ def evaluate_stop_line(
     """Stop-line success over `horizon_s`, or a sample's judged span.
 
     The ego front, `ego_shape[0]` ahead of the pose, never goes more than `stop_line_tolerance_m`
-    (0 when `parameters` states none; `StopLineEvaluator` sets 0.5) past the nearest stop line
-    ahead on the chained current route lanes. The prediction also either holds a sustained stop
-    or ends at least `v ** 2 / (2 * stopping_deceleration_mps2)` short of the line moved forward
-    by that tolerance, for its speed `v` there. A scene without such a stop line fails with
-    `stop_line_found` 0. The evidence has one row per sample or one row for all.
+    past the nearest stop line ahead on the chained current route lanes. The prediction also either
+    holds a sustained stop or ends at least `v ** 2 / (2 * stopping_deceleration_mps2)` short of the
+    line moved forward by that tolerance, for its speed `v` there. A scene without such a stop line
+    fails with `stop_line_found` 0. The evidence has one row per sample or one row for all.
     """
     horizon_s = float(parameters["horizon_s"])
     deceleration = float(parameters["stopping_deceleration_mps2"])
