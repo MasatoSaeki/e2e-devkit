@@ -10,13 +10,13 @@ dataset index instead. The list contract is independent of evaluation policy.
 
 from __future__ import annotations
 
+import itertools
 import json
+import numbers
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import chain
-from numbers import Integral
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -804,11 +804,13 @@ def _run_table(
     name the first bad one.
     """
     shaped = set(map(type, runs)) <= {list, tuple} and set(map(len, runs)) <= {4}
-    kinds = set(map(type, chain.from_iterable(runs))) if shaped else set()
-    if not shaped or not all(issubclass(kind, Integral) and kind is not bool for kind in kinds):
+    kinds = set(map(type, itertools.chain.from_iterable(runs))) if shaped else set()
+    if not shaped or not all(
+        issubclass(kind, numbers.Integral) and kind is not bool for kind in kinds
+    ):
         for run in runs:
             _require_run(run, n_scenes, path)
-    table = np.fromiter(chain.from_iterable(runs), np.int64, 4 * len(runs)).reshape(-1, 4)
+    table = np.fromiter(itertools.chain.from_iterable(runs), np.int64, 4 * len(runs)).reshape(-1, 4)
     scene, start, stop, step = table.T
     bad = (scene < 0) | (scene >= n_scenes) | (stop <= start) | (step < 1)
     if bad.any():
