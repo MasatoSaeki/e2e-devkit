@@ -230,6 +230,26 @@ def test_recorded_future_interpolates_component_times_on_configured_grid():
     assert recorded[0, 0] == pytest.approx(1 / 3)
 
 
+@pytest.mark.parametrize("which", ["plan", "previous", "human"])
+def test_a_plan_with_a_nonfinite_pose_is_refused(which):
+    """NaN compares false with every threshold, so it would pass the metrics it reaches."""
+    scene = scene_with_native_map()
+    poses = np.zeros((40, 3))
+    good = plan_of(poses)
+    poses = poses.copy()
+    poses[20, 0] = np.nan
+    bad = plan_of(poses)
+    config = T4NavSimScorerConfig(device="cpu", metric_names=["ego_progress", "extended_comfort"])
+    with pytest.raises(ValueError, match="finite"):
+        T4NavSimScorer(config).score_batch(
+            [bad if which == "plan" else good],
+            [scene],
+            previous_plans=[bad if which == "previous" else good],
+            previous_scenes=[scene],
+            human_plans=[bad if which == "human" else good],
+        )
+
+
 def test_unconsumed_annotation_times_do_not_block_collision_scoring():
     scene = scene_with_native_map()
     empty = scene_boxes(np.empty((0, 9)), np.empty(0, dtype=int))
