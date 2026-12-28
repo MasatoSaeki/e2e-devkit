@@ -166,6 +166,18 @@ def test_polygons_containing_gives_the_pairs_of_the_full_ray_cast():
     for max_pairs in (1, 7, 30):  # a point at a time, and chunks cutting through the points
         chunked = polygons_containing(points, starts, ends, max_pairs=max_pairs)
         assert torch.equal(torch.stack(chunked), torch.stack(expected))
+    # Sets of points: the same pairs, with the boxes given or not, and past an unknown point.
+    sets, boxes = points.view(8, 50, 2), torch.cat([rings.amin(1), rings.amax(1)], dim=-1)
+    for bounds in (None, boxes):
+        batched = polygons_containing(sets, starts, ends, bounds=bounds)
+        assert torch.equal(torch.stack(batched), torch.stack(expected))
+    unknown = points.clone()
+    unknown[::50] = float("nan")
+    known = expected[0] % 50 != 0
+    batched = polygons_containing(unknown.view(8, 50, 2), starts, ends)
+    assert torch.equal(torch.stack(batched), torch.stack(expected)[:, known])
+    assert polygons_containing(points[:0], starts, ends)[0].shape == (0,)
+    assert polygons_containing(points, starts[:0], ends[:0])[0].shape == (0,)
 
 
 def oriented_edges(region) -> tuple[torch.Tensor, torch.Tensor]:

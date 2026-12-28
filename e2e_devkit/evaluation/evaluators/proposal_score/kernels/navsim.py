@@ -50,6 +50,7 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.oracle import (
 )
 from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import (
     MapTensors,
+    items_by_map,
     map_tensors_from_arrays,
     window_scene_from_arrays,
 )
@@ -1045,31 +1046,36 @@ def _driving_direction(
 ) -> torch.Tensor:
     """The driving direction compliance `(B,)` of each item's drive `(B, T, 3)`.
 
-    It is NaN for an item whose scene has no route lane. The route test is per item (each has its
-    own lanes); the rest is one pass over the items that have one.
+    It is NaN for an item whose scene has no route lane. The route test is one call per map; the
+    rest is one pass over the items that have a route lane.
     """
     if any(item.gpu_scene is None for item in prepared):
         raise ValueError("driving direction requires prepared map tensors")
     result = poses.new_full((len(prepared),), float("nan"))
-    routed = [
-        index
-        for index, item in enumerate(prepared)
-        if cast(WindowScene, item.gpu_scene).map_tensors.on_route_lane_indices.numel()
-    ]
+    maps = [cast(WindowScene, item.gpu_scene).map_tensors for item in prepared]
+    routed = [index for index, item in enumerate(maps) if item.on_route_lane_indices.numel()]
     if not routed:
         return result
-    points = _map_states(poses, prepared)[..., :2]
-    route_hits = torch.zeros(points[routed].shape[:2], dtype=torch.bool, device=poses.device)
-    for slot, row in enumerate(routed):
-        map_tensors = cast(WindowScene, prepared[row].gpu_scene).map_tensors
-        route_indices = map_tensors.on_route_lane_indices
-        # Only the route lanes whose bounding box holds a pose are ray cast.
-        inside, _ = polygons_containing(
-            points[row],
-            map_tensors.edge_starts[route_indices],
-            map_tensors.edge_ends[route_indices],
+    points = _map_states(poses, prepared)[routed][..., :2]
+    route_hits = torch.zeros(points.shape[:2], dtype=torch.bool, device=poses.device)
+    for slots in items_by_map([maps[row] for row in routed]):
+        shared = maps[routed[slots[0]]]
+        own = [maps[routed[slot]].on_route_lane_indices for slot in slots]
+        item = torch.arange(len(slots)).repeat_interleave(torch.tensor([len(x) for x in own]))
+        on_route = route_hits.new_zeros((len(slots), len(shared.edge_starts)))
+        on_route[item.to(poses.device), torch.cat(own)] = True
+        lanes = on_route.any(dim=0).nonzero().squeeze(-1)
+        pose, lane = polygons_containing(
+            points[slots],
+            shared.edge_starts[lanes],
+            shared.edge_ends[lanes],
+            bounds=shared.bboxes[lanes],
         )
-        route_hits[slot, inside] = True
+        # The lanes are those of any item's route: a pose counts on its own item's route only.
+        on_own_route = on_route[pose // points.shape[1], lanes[lane]]
+        hits = route_hits.new_zeros((len(slots), points.shape[1]))
+        hits.view(-1)[pose[on_own_route]] = True
+        route_hits[slots] = hits
     known = route_hits | _route_coverage(prepared, routed, poses.device)
     step = torch.zeros(route_hits.shape, device=poses.device, dtype=poses.dtype)
     if poses.shape[1] > 1:

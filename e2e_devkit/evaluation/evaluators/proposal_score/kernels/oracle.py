@@ -1,6 +1,6 @@
 """The collision metrics of the PDM score: no-at-fault collision and time to collision.
 
-Batched over a window's proposals on the selected device; the other components live beside the
+Batched over the scored plans on the selected device; the other components live beside the
 scorer, which combines them.
 """
 
@@ -19,11 +19,11 @@ from e2e_devkit.evaluation.contacts.collisions import (
     ttc_projection_steps,
     ttc_torch,
 )
-from e2e_devkit.evaluation.evaluators.proposal_score.kernels.geometry import (
-    state_array_to_coords_torch,
-)
-from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import MapTensors
-from e2e_devkit.geometry.polygons import points_in_polygons
+from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import MapTensors, items_by_map
+from e2e_devkit.geometry.angles import yaw_to_cos_sin
+from e2e_devkit.geometry.boxes import box_corners
+from e2e_devkit.geometry.polygons import polygons_containing
+from e2e_devkit.sim.proposals.enums import StateIndex
 
 
 @dataclass
@@ -41,104 +41,65 @@ class WindowScene:
     map_tensors: MapTensors
 
 
-@dataclass(frozen=True)
-class _WindowGeometry:
-    """One window's scene-dependent intermediates, ready for the metric stage."""
+def _area_flags(
+    simulated: torch.Tensor,  # [B, T, 11]
+    corners: torch.Tensor,  # [B, T, 4, 2]
+    maps: Sequence[MapTensors],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """(multiple lanes OR non-drivable, rear axle in an intersection), each [B, T], of each item on its own map.
 
-    corners: torch.Tensor  # [P, T, 4, 2]
-    fault_area: torch.Tensor  # [P, T] multiple-lanes OR non-drivable
-    in_intersection: torch.Tensor  # [P, T]
-    tracks: TrackTensors  # reach-filtered
-
-
-def _window_geometry(
-    simulated: torch.Tensor,  # [P, T+1, 11]
-    scene: WindowScene,
-    vehicle: VehicleTensors,
-) -> _WindowGeometry:
-    """The per-window half: ego geometry, the reach prefilter, and the area masks.
-
-    Split out so both entry points run *this* code rather than two copies of it.
-    The reach prefilter's compute reduction is load-bearing: scoring unfiltered costs 3-7x at
-    ``P=64`` on real windows, which keep a median 13 of 121 map polygons and 5 of 109 tracks.
+    The items on one map are tested in one call.
     """
-    n_proposals, n_time = simulated.shape[:2]
-    device = simulated.device
-
-    coords = state_array_to_coords_torch(
-        simulated,
-        vehicle.half_length,
-        vehicle.half_width,
-        vehicle.center_offset,
-    )  # [P, T, 5, 2]
-    corners = coords[..., :4, :]
-
-    # Exact reach prefilter.  Containment can only change for points inside a
-    # polygon and SAT intersection implies bbox overlap, so map polygons and
-    # tracks whose bbox misses the reach bbox cannot influence any metric.
-    # The TTC projection displaces ego corners by less than 1.0 s at the fastest
-    # simulated speed, which is the track margin.
-    flat_corners = corners.reshape(-1, 2)
-    reach_min = flat_corners.amin(dim=0)
-    reach_max = flat_corners.amax(dim=0)
-    scene_tracks = scene.tracks
-    map_tensors = scene.map_tensors
-    if map_tensors.bboxes is not None:
-        boxes = map_tensors.bboxes
-        keep = (
-            (boxes[:, 0] <= reach_max[0])
-            & (boxes[:, 2] >= reach_min[0])
-            & (boxes[:, 1] <= reach_max[1])
-            & (boxes[:, 3] >= reach_min[1])
+    fault_area = torch.empty(simulated.shape[:2], dtype=torch.bool, device=simulated.device)
+    in_intersection = torch.empty_like(fault_area)
+    for rows in items_by_map(maps):
+        shared = maps[rows[0]]
+        multiple_lanes, non_drivable = ego_areas_torch(
+            corners[rows],
+            shared.edge_starts,
+            shared.edge_ends,
+            shared.drivable_area_indices,
+            shared.lane_indices,
+            shared.lane_groups,
+            shared.bboxes,
         )
-        map_tensors = map_tensors.restricted_to(keep)
-    if scene_tracks.bboxes is not None and scene_tracks.bboxes.shape[0]:
-        from e2e_devkit.sim.proposals.enums import (
-            StateIndex,
+        fault_area[rows] = multiple_lanes | non_drivable
+        rear_axles = simulated[rows, :, :2]
+        intersections = shared.intersection_indices
+        point, _ = polygons_containing(
+            rear_axles,
+            shared.edge_starts[intersections],
+            shared.edge_ends[intersections],
+            bounds=shared.bboxes[intersections],
         )
+        inside = torch.zeros(rear_axles.shape[:2], dtype=torch.bool, device=simulated.device)
+        inside.view(-1)[point] = True
+        in_intersection[rows] = inside
+    return fault_area, in_intersection
 
-        margin = (
-            torch.hypot(
-                simulated[..., StateIndex.VELOCITY_X],
-                simulated[..., StateIndex.VELOCITY_Y],
-            ).amax()
-            * 1.0
-        )
-        boxes = scene_tracks.bboxes
-        keep = (
-            (boxes[:, 0] <= reach_max[0] + margin)
-            & (boxes[:, 2] >= reach_min[0] - margin)
-            & (boxes[:, 1] <= reach_max[1] + margin)
-            & (boxes[:, 3] >= reach_min[1] - margin)
-        )
-        scene_tracks = scene_tracks.restricted_to(keep)
 
-    multiple_lanes, non_drivable = ego_areas_torch(
-        corners,
-        map_tensors.edge_starts,
-        map_tensors.edge_ends,
-        map_tensors.drivable_area_indices,
-        map_tensors.lane_indices,
-        map_tensors.lane_groups,
-    )
-    fault_area = multiple_lanes | non_drivable
+def _reachable_tracks(
+    simulated: torch.Tensor,  # [B, T, 11]
+    corners: torch.Tensor,  # [B, T, 4, 2]
+    tracks: TrackTensors,  # the tracks of all items, one item after the other
+    counts: Sequence[int],  # tracks per item
+) -> tuple[torch.Tensor, ...]:
+    """Per item, the columns of ``tracks`` that its ego can touch.
 
-    if map_tensors.intersection_indices.numel():
-        rear_axle_hits = points_in_polygons(
-            simulated[..., :2].reshape(1, -1, 2),
-            map_tensors.edge_starts[map_tensors.intersection_indices][:, None],
-            map_tensors.edge_ends[map_tensors.intersection_indices][:, None],
-        )
-        in_intersection = rear_axle_hits.any(dim=0).reshape(n_proposals, n_time)
-    else:
-        in_intersection = torch.zeros((n_proposals, n_time), dtype=torch.bool, device=device)
-
-    return _WindowGeometry(
-        corners=corners,
-        fault_area=fault_area,
-        in_intersection=in_intersection,
-        tracks=scene_tracks,
-    )
+    SAT intersection implies bbox overlap, so a track whose bbox misses the ego's reach bbox cannot
+    influence any metric. The TTC projection displaces ego corners by less than 1.0 s at the
+    fastest simulated speed, which is the margin.
+    """
+    items = torch.arange(len(counts)).repeat_interleave(torch.tensor(counts))
+    items = items.to(simulated.device)
+    margin = torch.hypot(
+        simulated[..., StateIndex.VELOCITY_X], simulated[..., StateIndex.VELOCITY_Y]
+    ).amax(dim=1, keepdim=True)
+    reach = corners.flatten(1, 2)
+    low, high = reach.amin(dim=1) - margin, reach.amax(dim=1) + margin
+    keep = (tracks.bboxes[:, :2] <= high[items]) & (tracks.bboxes[:, 2:] >= low[items])
+    kept = keep.all(dim=-1).nonzero().squeeze(-1)
+    return kept.split(torch.bincount(items[kept], minlength=len(counts)).tolist())
 
 
 def contact_metrics(
@@ -153,47 +114,61 @@ def contact_metrics(
     Time to collision is judged at each pose whose whole projection has observed rows, and is NaN
     without such a pose.
 
-    The geometry is per window; the collision kernels then run once per group of items with the
-    same number of reachable tracks and the same kind of ``area_known``, so no item is padded:
-    unknown map-dependent contacts cannot settle a track.
+    The collision kernels run once per group of items with the same number of reachable tracks and
+    the same kind of ``area_known``, so no item is padded: unknown map-dependent contacts cannot
+    settle a track.
     """
-    geometries = [
-        _window_geometry(simulated[index : index + 1], scene, vehicle)
-        for index, (scene, vehicle) in enumerate(zip(scenes, vehicles, strict=True))
-    ]
+    offset, half_length, half_width = simulated.new_tensor(
+        [[v.center_offset, v.half_length, v.half_width] for v in vehicles]
+    ).T[..., None]  # [B, 1] each
+    poses = torch.cat(
+        (simulated[..., :2], yaw_to_cos_sin(simulated[..., StateIndex.HEADING])), dim=-1
+    )
+    corners = box_corners(poses, offset, 2.0 * half_length, 2.0 * half_width)  # [B, T, 4, 2]
+    fault_area, in_intersection = _area_flags(
+        simulated, corners, [scene.map_tensors for scene in scenes]
+    )
+
+    windows = [scene.tracks for scene in scenes]
+    tracks = TrackTensors(
+        corners=torch.cat([w.corners for w in windows], dim=1),  # [T_obs, sum A, 4, 2]
+        valid=torch.cat([w.valid for w in windows], dim=1),
+        is_agent_instance=torch.cat([w.is_agent_instance for w in windows]),
+        velocity=torch.cat([w.velocity for w in windows]),
+        is_agent_type=torch.cat([w.is_agent_type for w in windows]),
+        bboxes=torch.cat([w.bboxes for w in windows]),
+    )
+    reachable = _reachable_tracks(
+        simulated, corners, tracks, [w.corners.shape[1] for w in windows]
+    )
     groups: dict[tuple[int, bool], list[int]] = {}
-    for index, (geometry, known) in enumerate(zip(geometries, area_known, strict=True)):
-        key = (geometry.tracks.corners.shape[-3], known is None)
-        groups.setdefault(key, []).append(index)
-    nc = torch.empty(len(geometries), dtype=simulated.dtype, device=simulated.device)
+    for index, (columns, known) in enumerate(zip(reachable, area_known, strict=True)):
+        groups.setdefault((len(columns), known is None), []).append(index)
+    nc = torch.empty(len(scenes), dtype=simulated.dtype, device=simulated.device)
     ttc = torch.full_like(nc, float("nan"))
     for rows in groups.values():
-        members = [geometries[row] for row in rows]
-        tracks = TrackTensors(
-            corners=torch.stack([m.tracks.corners for m in members]),
-            valid=torch.stack([m.tracks.valid for m in members]),
-            is_agent_instance=torch.stack([m.tracks.is_agent_instance for m in members]),
-            velocity=torch.stack([m.tracks.velocity for m in members]),
-            is_agent_type=torch.stack([m.tracks.is_agent_type for m in members]),
+        columns = torch.stack([reachable[row] for row in rows])  # [G, A]
+        members = TrackTensors(
+            corners=tracks.corners[:, columns].transpose(0, 1),  # [G, T_obs, A, 4, 2]
+            valid=tracks.valid[:, columns].transpose(0, 1),
+            is_agent_instance=tracks.is_agent_instance[columns],
+            velocity=tracks.velocity[columns],
+            is_agent_type=tracks.is_agent_type[columns],
         )
-        corners = torch.stack([m.corners for m in members])  # [G, 1, T, 4, 2]
-        states = simulated[rows][:, None]
-        fault_area = torch.stack([m.fault_area for m in members])
+        # One plan per window: [G, 1, T, ...].
+        ego = corners[rows][:, None], simulated[rows][:, None], fault_area[rows][:, None]
         known = None
         if area_known[rows[0]] is not None:
             known = torch.stack([cast(torch.Tensor, area_known[row]) for row in rows])[:, None]
-        nc[rows] = no_at_fault_collision_torch(
-            corners, states, fault_area, tracks, area_known=known
-        )[:, 0].to(simulated.dtype)
+        nc[rows] = no_at_fault_collision_torch(*ego, members, area_known=known)[:, 0].to(
+            simulated.dtype
+        )
         judged = tracks.valid.shape[-2] - ttc_projection_steps(interval_s)[-1]
         if judged <= 0:
             continue
         ttc[rows] = ttc_torch(
-            corners[:, :, :judged],
-            states[:, :, :judged],
-            fault_area[:, :, :judged],
-            torch.stack([m.in_intersection for m in members])[:, :, :judged],
-            tracks,
+            *(value[:, :, :judged] for value in (*ego, in_intersection[rows][:, None])),
+            members,
             interval_s,
             area_known=None if known is None else known[:, :, :judged],
         )[:, 0].to(simulated.dtype)
