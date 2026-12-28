@@ -2587,6 +2587,19 @@ def test_merge_refuses_ranks_that_leave_a_case_uncovered(tmp_path):
     assert not (tmp_path / "report.json").exists()
 
 
+def test_case_records_of_another_format_version_are_refused(tmp_path):
+    """The results of another devkit are computed again, never read."""
+    writer = ResultWriter(tmp_path)
+    writer.reset()
+    writer.write_result(EvaluationResult(case_id="case"), {})
+    writer.flush()
+    assert list(case_records(tmp_path)) == ["case"]
+    lines = writer.cases_path.read_text()
+    writer.cases_path.write_text(lines.replace('"version": 1', '"version": 2'))
+    with pytest.raises(ValueError, match="'t4.open-loop.result' version 2"):
+        case_records(tmp_path)
+
+
 @pytest.mark.parametrize("saved", [[], ["case", "other"]])
 def test_merge_requires_the_rank_case_records_to_match_its_summary(tmp_path, saved):
     """Merge refuses a rank whose case records miss or add cases against its summary."""

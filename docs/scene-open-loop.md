@@ -284,8 +284,8 @@ another configuration or another devkit: every rank record carries the run finge
 covers the evaluators' settings, and names the devkit that wrote it
 (`common.launch.read_rank_records`).
 
-`results.case_records(rank_directory)` reads them; merge requires each rank's case records to
-cover exactly its summary's `case_ids`.
+`results.case_records(rank_directory)` reads them and refuses records of another format version;
+merge requires each rank's case records to cover exactly its summary's `case_ids`.
 
 PNG names use the policy's `output_name` (or the sample ID) and anchor timestamp,
 for example `departure_1__1787278249083429230.png`. The writer replaces unsafe
