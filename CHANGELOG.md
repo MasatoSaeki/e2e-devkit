@@ -4,11 +4,18 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- `evaluate-scene-open-loop` exits with code 1 when a case failed, as `evaluate` and
+  `evaluate-closed-loop` do, and logs which evaluators lost cases. It used to exit 0 without a
+  message. The report is written as before, and has a new `evaluator_counts`: how many cases each
+  evaluator scored, failed on or had no Scene or plan for. An evaluator that fails on every case is
+  no longer just absent from the report.
 - With `--launch-ranks`, ranks on one GPU (a GPU listed several times in `CUDA_VISIBLE_DEVICES`) share
   their CPUs, instead of each keeping to its own part of them. `usable_cpus()` in a rank, and with it
   the thread count of the `autoware_control` controllers, is still the rank's equal share. Such a
   rank also starts with `OMP_NUM_THREADS` set to that share, unless you set it yourself; every OpenMP
   and BLAS library in it follows it.
+- `t4e2e database catalog refresh` refuses a devkit checkout with uncommitted changes, as
+  `catalog build` does. `T4E2E_ALLOW_DIRTY=1` overrides it.
 - `evaluate-closed-loop` gives a driver that implements `BindsMapResources` the dataset's stored
   Lanelet2 OSM, as `evaluate-scene-open-loop` already did.
 - `pure_pursuit` with `longitudinal: autoware` now adds half the planned acceleration, as Autoware's
@@ -16,13 +23,15 @@ What users of the devkit will notice in each release, newest first.
   acceleration and braking, so launches lagged and stops were weak: results from earlier versions
   are not comparable. It has the Autoware packages' default parameters: use `autoware_control` to
   simulate a specific vehicle.
-- `evaluate-closed-loop` writes `null`, not `Infinity`, in `segments.jsonl`, `summary.json` and the
-  rollout traces for what was not measured, and a run with no finished rollout has `null` for its
-  pass rate and means instead of 0 and `Infinity`. Code that reads these files must handle `null`.
+- `object_avoidance` no longer passes a case in which no neighbour was observed during the judged
+  time (`status_code` 2): the case has no verdict and its `success_rate_percent` is null, so success
+  rates and pass counts can differ from those of earlier versions.
 - Mining's `border_margin_m` defaults to 0 m instead of 0.1 m: a route's road-border offence, and with
   it the pseudo MpD, starts when the ego touches the border, and a repaired label is refused as
   `label_near_border` only when it touches or crosses one. A distance of exactly `border_margin_m`
   now counts as within the margin.
+- Mining's `driven_m`, and with it the km of the pseudo MpD, leaves out the distance the simulator
+  moves an ego on after a standstill, as `progress_m` does.
 
 ## 0.4.0 - 2026-12-23
 
