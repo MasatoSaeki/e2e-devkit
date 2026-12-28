@@ -263,7 +263,13 @@ def build(
         tagged: list[dict] = []
         calibrations = _Calibrations()
         for scene_id, scanned in enumerate(
-            _scan_all(scene_dirs, root, workers=workers, with_sync=with_sync, boxes=boxes)
+            _scan_all(
+                scene_dirs,
+                root,
+                workers=min(workers, len(scene_dirs)),  # one scene is scanned here, without a pool
+                with_sync=with_sync,
+                boxes=boxes,
+            )
         ):
             scanned["scene_id"] = scene_id
             if not scanned.get("readable"):

@@ -49,6 +49,23 @@ def _from_catalog(catalog, *, where=None, **settings):
     return build_catalog_data_list(catalog, config, where=where).rows
 
 
+@pytest.mark.parametrize(("where", "pools"), [("scene_dir LIKE '%scene-001'", []), (None, [3])])
+def test_a_list_starts_no_more_workers_than_it_reads_scenes(built, monkeypatch, where, pools):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from e2e_devkit.database.catalog import datalist as datalist_module
+
+    sizes = []
+    monkeypatch.setattr(
+        datalist_module,
+        "process_pool",
+        lambda workers: sizes.append(workers) or ThreadPoolExecutor(workers),
+    )
+    config = DataListBuildConfig(camera_names=["none"], temporal=DEFAULT_TEMPORAL_SPEC)
+    listing = build_catalog_data_list(built[1], config, where=where, workers=8)
+    assert listing.rows and sizes == pools
+
+
 class TestTheCatalogBuild:
     def test_it_produces_rows_at_all(self, built):
         """A guard against the comparison passing because both are empty."""
