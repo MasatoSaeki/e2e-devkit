@@ -1,8 +1,10 @@
 """A user's mistake ends a command with one line on stderr and exit code 2; a programming error keeps its traceback."""
 
 import contextlib
+import datetime
 import json
 import logging
+import math
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from tests.fixtures.closed_loop import closed_loop_listing
 
 EVALUATORS = Path(__file__).parents[2] / "docs" / "examples" / "evaluators"
 DRIVER = "e2e_devkit.drivers.constant_velocity:constant_velocity_driver"
+DATE = datetime.date(2026, 12, 1)
 SOURCE = {"factory": "e2e_devkit.data.t4.source:SceneSource", "kwargs": {"path": "nowhere.json"}}
 OPEN = {
     "source": SOURCE,
@@ -79,6 +82,16 @@ def test_an_unreadable_config_is_one_line_naming_the_file(
             {"driver": {"factory": DRIVER, "identity": {"artifacts": {"ckpt": "/no/such.ckpt"}}}},
             "driver.identity: [Errno 2] No such file or directory: '/no/such.ckpt'",
         ),
+        # YAML reads an unquoted date as one.
+        (
+            {"driver": {"factory": DRIVER, "identity": {"preprocessing": {"version": DATE}}}},
+            "inference identity.preprocessing.version is not JSON serializable: date",
+        ),
+        ({"driver": {"factory": DRIVER, "kwargs": {"num_poses": DATE}}}, "kwargs.num_poses is not"),
+        (
+            {"driver": {"factory": DRIVER, "identity": {"preprocessing": {"mean": math.nan}}}},
+            "inference identity.preprocessing.mean must not contain non-finite floats",
+        ),
     ],
 )
 def test_a_mistake_in_a_config_is_one_line_naming_it(
@@ -87,10 +100,11 @@ def test_a_mistake_in_a_config_is_one_line_naming_it(
     listing = tmp_path / "list.json"
     closed_loop_listing(tmp_path, 1).write(listing)
     config, output = JOBS[command]
-    config = json.loads(json.dumps({**config, **change}).replace("nowhere.json", str(listing)))
+    config = {**config, **change}
     if command == "evaluate-closed-loop":
         config["simulator"] = {"episode_s": 0.4}
-    (tmp_path / "job.yaml").write_text(json.dumps(config))
+    text = yaml.safe_dump(config).replace("nowhere.json", str(listing))
+    (tmp_path / "job.yaml").write_text(text)
     argv = [command, str(tmp_path / "job.yaml"), output, str(tmp_path / "out"), "--device", "cpu"]
     assert message in refusal(capsys, argv)
 
@@ -101,6 +115,15 @@ def test_a_mistake_in_a_config_is_one_line_naming_it(
         ({"input": {"data_list": None}}, "input.data_list must be a path"),
         ({"executor": {"params": None}}, "executor params must be a mapping"),
         ({"executor": {"name": ["placed"]}}, "executor name must be a string"),
+        ({"executor": {"params": {"half_window": "x"}}}, "executor: half_window must be an int"),
+        (
+            {"executor": {"name": "pure_pursuit", "params": {"lookahead_s": "x"}}},
+            "executor: lookahead_s must be a finite number",
+        ),
+        (
+            {"executor": {"name": "pure_pursuit", "params": {"steer_lag_s": -0.1}}},
+            "executor: steer_lag_s must be at least 0.0",
+        ),
         ({"perturbations": 3}, "perturbations must be a list"),
         ({"pass_conditions": {"groups": {"a": None}}}, "groups.a must be a mapping"),
         ({"mining": {"label": {"horizon_s": 0.33}}}, "mining.label.horizon_s"),
@@ -175,6 +198,9 @@ def test_a_mistake_in_an_open_loop_list_is_refused_naming_the_list(
         ({"profile_sha256": "0" * 64}, {}, "profile"),
         ({}, {"history": 0}, "history must be at least 1"),
         ({}, {"validate": "yes"}, "validate must be a boolean"),
+        ({}, {"sensors": "lidar"}, "sensors must be a SensorRequest, not 'lidar'"),
+        ({}, {"scene_tags": "tags/v1"}, "scene_tags must be a sequence of TagSets, not 'tags/v1'"),
+        ({}, {"scene_tags": 3}, "scene_tags must be a sequence of TagSets, not 3"),
     ],
 )
 def test_a_mistake_in_a_dataset_index_or_a_source_argument_is_refused(
