@@ -14,16 +14,14 @@ def write_report(
 ) -> dict[str, Any]:
     """Write the evaluator-owned aggregates, original diagnostics and copied images."""
     directory = Path(directory)
-    image_owners: dict[Path, str] = {}
     current_images = set()
     for record in records:
         image = record["logs"].get("visualization_path")
         if not image:
             continue
         target = directory / "visualization" / Path(image).name
-        owner = image_owners.setdefault(target, record["case_id"])
-        if owner != record["case_id"]:
-            raise ValueError(f"duplicate visualization filename: {target.name}")
+        if target in current_images:  # another rank drew a case of this name and anchor
+            target = target.with_stem(f"{target.stem}__{record['metadata']['source_index']}")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(image, target)
         current_images.add(target)
