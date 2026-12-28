@@ -240,6 +240,8 @@ What users of the devkit will notice in each release, newest first.
   segments of one call itself. Pass the segments of one plan in one call.
 - `T4NavSimScorer` refuses a plan with a NaN or infinite pose within the horizon. Such a plan got 1.0
   in most metrics.
+- `resample_plan` and the evaluators read a plan only up to the end of their grid. A NaN in the next
+  pose used to spoil the last pose of the grid, and the behavior evaluators refused such a plan.
 - `--timing` counts the time of a stage that fails, such as a batch that is then split to find the
   bad row, instead of leaving it out.
 - `t4e2e database catalog build` and `refresh` start no more worker processes than there are scenes,
