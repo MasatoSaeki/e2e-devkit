@@ -182,7 +182,9 @@ the observation can use it only at its recorded ego pose.
   Scene's `EgoShape` values); `pure_pursuit` is a bicycle model at the rear axle and converts from base_link with
   `base_link_to_rear_axle`. `pure_pursuit` steers to the plan pose `lookahead_s` ahead (default 1 s; `null` takes
   Autoware's distance rule), reaches the commanded curvature `steer_delay_s` late with a `steer_lag_s` lag, and
-  covers the plan's next step through an acceleration lag `accel_lag_s` (`longitudinal: first_step`, the default)
+  covers the plan's next step through an acceleration lag `accel_lag_s` (`longitudinal: first_step`, the default;
+  a new plan slower than 0.2 m/s moves the ego by at most the plan's following step, so the few cm between the
+  ego and a plan that stands still do not move it, and a plan that backs up leaves it standing)
   or under a model of the e2e planner node, Autoware's stop point fixer and PID controller (`longitudinal: autoware`,
   reading the speed `controller_speed_lag_s` late). That model has the Autoware packages' default parameters and
   reads no vehicle's: to simulate a specific vehicle, use `autoware_control` with its parameter files. That executor
