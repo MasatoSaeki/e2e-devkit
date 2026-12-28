@@ -199,6 +199,28 @@ class TestLaneChangeExemption:
         assert self._mask(indicators) == [1, 0, 0, 0, 0]
 
 
+def test_ego_progress_of_a_batch_is_the_reference_s_for_each_plan():
+    """Recorded drives that wait, stop, turn back or never move, and plans that fall short of them, pass them or reverse."""
+    rng = np.random.default_rng(0)
+    heading = np.cumsum(rng.uniform(-0.6, 0.6, (64, 41)), axis=1)
+    step = rng.uniform(0.0, 1.0, (64, 41))
+    step[::4, :15] = 0.0
+    step[1::4, 25:] = 0.0
+    step[2] = 0.0
+    step[3::4, 20:] *= -1.0
+    drives = np.stack(
+        [np.cumsum(step * np.cos(heading), 1), np.cumsum(step * np.sin(heading), 1), heading], -1
+    )
+    plans = drives * rng.uniform(-0.5, 1.8, (64, 1, 1)) + rng.normal(0.0, 0.3, drives.shape)
+    expected = [
+        reference.ego_progress_with_gate(plan, drive)[0]
+        for plan, drive in zip(plans, drives, strict=True)
+    ]
+    actual = _ego_progress(torch.from_numpy(plans), torch.from_numpy(drives))
+    np.testing.assert_allclose(actual.numpy(), expected, rtol=0, atol=1e-12)
+    assert {0.0, 1.0} < set(expected)
+
+
 def test_extended_comfort_matches_the_navsim_reference_on_noisy_plan_pairs():
     """The torch kernel gives the NumPy reference's verdict, on pairs that fail it and pairs that pass."""
     from e2e_devkit.evaluation.evaluators.proposal_score.kernels.comfort import (
@@ -230,28 +252,6 @@ def test_extended_comfort_matches_the_navsim_reference_on_noisy_plan_pairs():
         verdicts.append((expected, float(extended_comfort_torch(states[0], states[1], dt, shift))))
     assert all(expected == actual for expected, actual in verdicts)
     assert {expected for expected, _ in verdicts} == {0.0, 1.0}
-
-
-def test_ego_progress_of_a_batch_is_the_reference_s_for_each_plan():
-    """Recorded drives that wait, stop, turn back or never move, and plans that fall short of them, pass them or reverse."""
-    rng = np.random.default_rng(0)
-    heading = np.cumsum(rng.uniform(-0.6, 0.6, (64, 41)), axis=1)
-    step = rng.uniform(0.0, 1.0, (64, 41))
-    step[::4, :15] = 0.0
-    step[1::4, 25:] = 0.0
-    step[2] = 0.0
-    step[3::4, 20:] *= -1.0
-    drives = np.stack(
-        [np.cumsum(step * np.cos(heading), 1), np.cumsum(step * np.sin(heading), 1), heading], -1
-    )
-    plans = drives * rng.uniform(-0.5, 1.8, (64, 1, 1)) + rng.normal(0.0, 0.3, drives.shape)
-    expected = [
-        reference.ego_progress_with_gate(plan, drive)[0]
-        for plan, drive in zip(plans, drives, strict=True)
-    ]
-    actual = _ego_progress(torch.from_numpy(plans), torch.from_numpy(drives))
-    np.testing.assert_allclose(actual.numpy(), expected, rtol=0, atol=1e-12)
-    assert {0.0, 1.0} < set(expected)
 
 
 def _swept_states(n_history: int, amplitude: float):
