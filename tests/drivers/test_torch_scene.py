@@ -10,7 +10,7 @@ from t4scene.data.ego import EgoSequence
 from e2e_devkit.data.plans import resample_plan
 from tests.fixtures.plans import anchored, ego_plan, plan_of
 
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
 
 
 def _ego_pose_matrices(poses):

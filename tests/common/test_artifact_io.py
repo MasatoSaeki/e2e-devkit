@@ -9,17 +9,21 @@ from __future__ import annotations
 import json
 import os
 import stat
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from e2e_devkit.common.artifact_io import (
     atomic_file,
     directory_sha256,
+    fingerprint,
     json_value,
     portable_value,
     published_mode,
+    read_config,
     read_csv_rows,
     read_mapping,
     write_bytes_atomic,
@@ -226,6 +230,33 @@ class TestJsonValue:
             )
 
 
+class TestFingerprint:
+    def test_a_config_of_plain_values_keeps_its_fingerprint(self):
+        """Stored run and scoring identities are compared across devkit versions."""
+        value = {
+            "b": [1, 2.5, "x", None, True],
+            "a": {"path": Path("a/b.json"), "day": date(2026, 1, 2)},
+        }
+        assert (
+            fingerprint(value) == "54cc3bc86c1e92696951943b49966b6fff71cd20d6b8d86494b5f633fb97f85b"
+        )
+
+    @pytest.mark.parametrize("values", [np.arange(5000.0), torch.arange(5000.0)])
+    def test_every_value_of_a_large_array_counts(self, values):
+        other = values + 0
+        other[2500] = -1
+        assert fingerprint({"x": values}) != fingerprint({"x": other})
+
+    def test_numpy_scalars_and_arrays_are_the_values_they_hold(self):
+        held = [np.int32(3), np.float32(0.5), np.bool_(True), np.arange(3)]
+        assert fingerprint(held) == fingerprint([3, 0.5, True, [0, 1, 2]])
+
+    @pytest.mark.parametrize("value", [{"a", "b"}, object()])
+    def test_a_value_without_a_stable_text_is_refused(self, value):
+        with pytest.raises(TypeError, match="cannot fingerprint"):
+            fingerprint({"x": value})
+
+
 def test_a_directory_digest_covers_nested_files_and_their_names(tmp_path):
     weights = tmp_path / "shards" / "weights"
     weights.parent.mkdir()
@@ -252,6 +283,31 @@ def test_atomic_writes_publish_at_664(tmp_path) -> None:
         os.umask(previous)
     for name in ("blob.bin", "list.json", "frames.pack"):
         assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o664, name
+
+
+class TestReadConfig:
+    @pytest.mark.parametrize(
+        ("name", "text", "message"),
+        [
+            (
+                "a.yaml",
+                "batch_size: 8\nbatch_size: 64\n",
+                r"'batch_size' is given twice \(line 2\)",
+            ),
+            ("b.yaml", "input:\n  path: a\n  'path': b\n", r"'path' is given twice \(line 3\)"),
+            ("c.json", '{"input": {"path": "a", "path": "b"}}', "'path' is given twice"),
+        ],
+    )
+    def test_a_key_given_twice_is_refused(self, tmp_path, name, text, message):
+        path = tmp_path / name
+        path.write_text(text)
+        with pytest.raises(DevkitError, match=f"{name}: key {message}"):
+            read_config(path)
+
+    def test_a_merged_key_may_be_overridden(self, tmp_path):
+        path = tmp_path / "a.yaml"
+        path.write_text("base: &base {a: 1, b: 2}\nrun:\n  <<: *base\n  b: 3\n")
+        assert read_config(path)["run"] == {"a": 1, "b": 3}
 
 
 @pytest.mark.parametrize("mask", [0o002, 0o022, 0o077])

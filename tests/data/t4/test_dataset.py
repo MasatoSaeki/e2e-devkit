@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import shutil
 from dataclasses import replace
 
 import numpy as np
@@ -121,9 +123,7 @@ def test_validate_dataset_rejects_missing_scene_file(tmp_path):
 @pytest.mark.parametrize("shared_root", [False, True])
 def test_a_snapshot_is_of_the_index_the_source_read(tmp_path, shared_root):
     """An index replaced after the source opened it does not change the source's snapshot, a
-    source opened after does see it, and so does a Scene file rewritten in place."""
-    import os
-
+    source opened after does see it, and so does a Scene file that changed size."""
     index_root = tmp_path / "index"
     payload_root = tmp_path / "payloads" if shared_root else index_root
     writer = SceneDatasetWriter(
@@ -140,9 +140,19 @@ def test_a_snapshot_is_of_the_index_the_source_read(tmp_path, shared_root):
     assert source.snapshot() == opened
     assert SceneSource(index_root).snapshot() != opened
     scene_file = payload_root / "scenes" / "0.pb"
-    stat = scene_file.stat()
-    os.utime(scene_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    scene_file.write_bytes(scene_file.read_bytes() + b"\0")
     assert source.snapshot() != opened
+
+
+def test_a_copy_of_a_dataset_has_the_same_snapshot(tmp_path):
+    writer = SceneDatasetWriter(
+        tmp_path / "a", profile={"mode": "window", "grid": {"interval_ns": 1}}
+    )
+    writer.write(T4Scene(SceneMetadata("a"), np.array([10]), 0))
+    writer.finish()
+    shutil.copytree(tmp_path / "a", tmp_path / "b", copy_function=shutil.copyfile)
+    os.utime(tmp_path / "b" / "scenes" / "0.pb", ns=(0, 0))  # the same bytes, another file time
+    assert SceneSource(tmp_path / "b").snapshot() == SceneSource(tmp_path / "a").snapshot()
 
 
 def test_dataset_selection_and_stored_start_poses(tmp_path):
@@ -608,7 +618,9 @@ def test_windows_and_ranges_share_storage_but_not_visibility(tmp_path):
         source.get_scene(1)
 
 
-@pytest.mark.parametrize("path", ["/tmp/escape.pb", "../escape.pb", "maps/map.pb", "index.json"])
+@pytest.mark.parametrize(
+    "path", ["/tmp/escape.pb", "../escape.pb", "a\\..\\escape.pb", "maps/map.pb", "index.json"]
+)
 def test_scene_path_is_relative_and_cannot_overwrite_resources(tmp_path, path):
     with pytest.raises(ValueError, match="dataset-relative"):
         SceneDatasetWriter(tmp_path, profile={"mode": "window", "grid": {"interval_ns": 1}}).write(
@@ -663,6 +675,21 @@ def test_span_list_lengths_and_reference_reads(tmp_path, lengths):
     index.write_text(index.read_text() + " ")
     with pytest.raises(ValueError, match="index changed"):
         RangeDataList.load(path)
+
+
+@pytest.mark.parametrize("path", ["/tmp/escape.pb", "../escape.pb", "a\\..\\escape.pb"])
+def test_an_index_row_cannot_name_a_path_outside_its_dataset(tmp_path, path):
+    from e2e_devkit.data.t4.index import RangeIndex
+
+    writer = SceneDatasetWriter(tmp_path, profile={"mode": "range", "grid": {"interval_ns": 10}})
+    writer.write(T4Scene(SceneMetadata("lap"), np.array([100, 110]), 0))
+    writer.finish()
+    index = tmp_path / "index.json"
+    content = json.loads(index.read_text())
+    content["samples"][0]["path"] = path
+    index.write_text(json.dumps(content))
+    with pytest.raises(ValueError, match="Scene path must be dataset-relative"):
+        RangeIndex(index)
 
 
 def test_window_profile_validates_every_sample_before_publication(tmp_path):

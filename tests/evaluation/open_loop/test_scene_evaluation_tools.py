@@ -14,6 +14,7 @@ from t4scene.data.ego import planar_pose_3d
 from t4scene.data.route import RouteSequence
 
 from e2e_devkit.cli import main
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import RankInfo, write_rank_record
 from e2e_devkit.drivers.contract import StatelessDriver
 from e2e_devkit.evaluation.base.evaluator import EvaluatorInput, EvaluatorResult
@@ -24,6 +25,7 @@ from e2e_devkit.evaluation.evaluators.behavior.metrics import (
     evaluate_arrival,
     evaluate_departure,
     evaluate_object_avoidance,
+    observed_limits,
 )
 from e2e_devkit.evaluation.evaluators.trajectory.prediction_error import PredictionErrorEvaluator
 from e2e_devkit.evaluation.open_loop.results import (
@@ -155,6 +157,23 @@ def prediction_of(seconds, speed=1.0):
     return ego_plan(
         plan_of(np.column_stack((np.arange(1, count + 1) * 0.1 * speed, np.zeros((count, 2)))))
     )
+
+
+@pytest.mark.parametrize("span_s, judged_s", [(0.35, 0.4), (3.15, 3.2), (3.25, 3.2)])
+def test_a_span_half_way_between_steps_is_rounded_one_way(span_s, judged_s):
+    """The steps the prediction must cover are the steps the metric judges: the nearest, half to
+    even, although 3.15 / 0.1 is below 31.5 in floating point.
+    """
+    evaluator = DepartureEvaluator()
+    plan = prediction_of(judged_s)
+    result = evaluator.evaluate(
+        EvaluatorInput(planning_scene=scene(), planner_output=plan, span_s=span_s)
+    )
+    details = result.diagnostics["departure"]["details"]["departure"]
+    assert details["horizon_s"] == pytest.approx(judged_s)
+    assert evaluator.case_steps(span_s, 100_000_000) * 0.1 == pytest.approx(judged_s)
+    (limit,) = observed_limits(torch.tensor([span_s], dtype=torch.float64), None, 1, 0.1)
+    assert limit == pytest.approx(judged_s)
 
 
 def test_a_case_span_cuts_the_recorded_future_as_the_tensor_metric_does():
@@ -618,8 +637,8 @@ def test_the_runner_checks_a_case_s_recorded_future_over_its_span(tmp_path):
 
 def test_a_neighbour_seen_only_after_the_span_leaves_it_unmeasured_on_both_paths():
     """With every annotation frame valid but empty until a neighbour appears after 3 s, a 2 s span
-    has nothing to hit: the Scene evaluator passes with `status_code` 2 and an unmeasured
-    clearance, as the tensor metric `evaluate_object_avoidance` does; over the whole 8 s the
+    has nothing to hit: the Scene evaluator gives no verdict, with `status_code` 2 and an
+    unmeasured clearance, as the tensor metric `evaluate_object_avoidance` does; over the whole 8 s the
     neighbour is hit.
     """
     from t4scene.data.objects import BoxObjects, Objects, ObjectSequence
@@ -644,7 +663,7 @@ def test_a_neighbour_seen_only_after_the_span_leaves_it_unmeasured_on_both_paths
     inputs = EvaluatorInput(planning_scene=recorded, planner_output=prediction(), span_s=2.0)
     spanned = ObjectAvoidanceEvaluator().evaluate(inputs)
     details = spanned.diagnostics["object_avoidance"]["details"]["object_avoidance"]
-    assert spanned.passed is True
+    assert spanned.passed is None and spanned.metrics == {"success_rate_percent": None}
     assert details["status_code"] == 2
     assert np.isnan(details["min_clearance_m"])
     assert ObjectAvoidanceEvaluator().evaluate(replace(inputs, span_s=None)).passed is False
@@ -717,7 +736,7 @@ def test_a_span_takes_the_neighbours_observed_within_it_by_their_own_clocks():
         scene(), lambda r, t: (box_at(3.0), None, t + 50_000_000) if r == row else (None, None, t)
     )
     after = ObjectAvoidanceEvaluator().evaluate(replace(inputs, planning_scene=late))
-    assert after.passed is True
+    assert after.passed is None
     assert after.diagnostics["object_avoidance"]["details"]["object_avoidance"]["status_code"] == 2
 
 
@@ -744,7 +763,7 @@ def test_a_horizon_setting_does_not_change_whether_a_spanned_case_is_scored():
     for parameters in ({}, {"horizon_s": 3.0}):
         result = ObjectAvoidanceEvaluator(**parameters).evaluate(inputs)
         details = result.diagnostics["object_avoidance"]["details"]["object_avoidance"]
-        assert result.passed is True and details["status_code"] == 2
+        assert result.passed is None and details["status_code"] == 2
         direct = evaluate_object_avoidance(
             xy_yaw_to_xy_cos_sin(float64(prediction().poses[0]))[None],
             data,
@@ -866,7 +885,8 @@ def test_a_span_with_no_row_observed_within_it_is_unmeasured_through_the_runner(
     (result,) = runner.score_batch([("x", ["object_avoidance"], inputs)])
     assert not result.errors
     details = avoidance_details(result.evaluators["object_avoidance"])
-    assert result.evaluators["object_avoidance"].passed is True
+    assert result.evaluators["object_avoidance"].passed is None
+    assert runner.aggregate([result])["object_avoidance"] == {}  # in no success rate
     assert details["status_code"] == 2 and np.isnan(details["min_clearance_m"])
     assert details["horizon_s"] == pytest.approx(0.1)
 
@@ -1046,17 +1066,14 @@ def test_native_route_keeps_origin_vertex_and_stop_line_endpoint():
 
     # Dropping (0, 0) would replace this corner by a diagonal shortcut.
     lanes = torch.tensor([[[[-1.0, 0.0], [0.0, 0.0], [0.0, 2.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.count.tolist() == [2]
     assert chain.ends[0, 0].tolist() == [0.0, 0.0]
     # A real stop-line endpoint at the origin is not tensor padding either.
-    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]), zero_is_padding=False)
+    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]))
     stops = torch.tensor([[[[0.0, 0.0], [0.0, 1.0]]]])
     ego_s = torch.zeros(1, dtype=torch.float64)
-    assert stop_line_positions(stops, route, ego_s, zero_is_padding=False).tolist() == [1.0]
-    assert (
-        stop_line_positions(stops, route, ego_s).isnan().all()
-    )  # the default treats a zero point as padding
+    assert stop_line_positions(stops, route, ego_s).tolist() == [1.0]
 
 
 def test_a_stop_line_through_a_joint_of_the_route_is_found():
@@ -1070,10 +1087,10 @@ def test_a_stop_line_through_a_joint_of_the_route_is_found():
     lanes = torch.tensor(
         [[[[0.0, 0.0], [joint, 0.0]], [[joint + 1e-12, 0.0], [20.0, 0.0]]]], dtype=torch.float64
     )
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     stops = torch.tensor([[[[joint + 5e-13, -2.0], [joint + 5e-13, 2.0]]]], dtype=torch.float64)
     ego_s = torch.zeros(1, dtype=torch.float64)
-    (found,) = stop_line_positions(stops, chain, ego_s, zero_is_padding=False).tolist()
+    (found,) = stop_line_positions(stops, chain, ego_s).tolist()
     assert found == pytest.approx(joint)
 
 
@@ -1081,10 +1098,10 @@ def test_current_route_ignores_a_point_only_lane_nearer_than_a_drivable_lane():
     from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
 
     lanes = torch.tensor([[[[0.0, 0.0], [0.0, 0.0]], [[20.0, 0.0], [40.0, 0.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.starts[0].tolist() == [[20.0, 0.0]]
     assert chain.ends[0].tolist() == [[40.0, 0.0]]
-    assert not route_chain(lanes[:, :1], zero_is_padding=False).found.any()
+    assert not route_chain(lanes[:, :1]).found.any()
 
 
 def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap():
@@ -1100,7 +1117,7 @@ def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap(
             [[50.0, 0.0], [60.0, 0.0]],
         ]
     )
-    chain = route_chain(lanes[None], zero_is_padding=False)
+    chain = route_chain(lanes[None])
     assert chain.starts[0, :, 0].tolist() == [-5.0, 6.0, 15.0]
     assert chain.ends[0, :, 0].tolist() == [5.0, 15.0, 25.0]
     assert chain.cumulative[0].tolist() == [0.0, 10.0, 19.0]
@@ -1882,6 +1899,8 @@ def test_background_drawing_overlaps_next_inference_and_records_failure(tmp_path
     assert rendered == ["0", "1"]
     assert result["completed"] == 2 and result["errors"] == 0
     assert result["passed"] == 2 and result["unjudged"] == 0
+    lines = (tmp_path / "rank-0/cases.jsonl").read_text().splitlines()
+    assert sorted(json.loads(line)["case_id"] for line in lines) == ["0", "1"]  # written once
     record = case_records(tmp_path / "rank-0")["0"]
     assert "drawing failed" in record["logs"]["visualization_error"]
     assert "visualization_path" not in record["logs"]
@@ -1946,7 +1965,7 @@ def test_rank_visualizations_survive_relocation(tmp_path, monkeypatch, absolute_
     shutil.move(original / "results", moved)
     monkeypatch.chdir(collected)
     config = replace(config, output=str(moved) if absolute_output else "results")
-    with pytest.raises(ValueError, match="different runs"):
+    with pytest.raises(DevkitError, match=r"different runs; .*'rank-0': \['driver'\], 'rank-1'"):
         job.merge(replace(config, driver={"different": True}))
     report = job.merge(config)
     assert report["completed"] == 2 and report["errors"] == 0
@@ -1978,13 +1997,27 @@ def test_unused_image_names_cannot_block_recording(tmp_path, monkeypatch):
     assert [case.case_id for case in replay] == list(records) == ["sample-0", "sample-1"]
 
 
-def test_readable_image_names_reject_collisions(tmp_path):
-    """Two cases with one output name and anchor cannot share a visualization name."""
-    info = {"case_id": "opaque-id", "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
-    writer = ResultWriter(tmp_path)
-    assert writer.visualization_path(info).name == "departure_1__3000000000.png"
-    with pytest.raises(ValueError, match="duplicate artifact name"):
-        writer.visualization_path({**info, "case_id": "another-recording"})
+def test_drawn_cases_of_one_name_and_anchor_keep_their_own_pictures(tmp_path):
+    """A taken name gets the case's source index, within a rank and between merged ranks."""
+    from e2e_devkit.evaluation.open_loop.report import write_report
+
+    records = []
+    for rank, indices in enumerate(((0, 1), (2,))):
+        writer = ResultWriter(tmp_path / f"rank-{rank}")
+        for index in indices:
+            info = {"case_id": f"recording-{index}", "source_index": index}
+            image = writer.visualization_path(
+                {**info, "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
+            )
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_text(info["case_id"])
+            logs = {"visualization_path": str(image)}
+            records.append({**info, "metadata": info, "logs": logs, "evaluators": {}})
+    write_report(tmp_path, records, {})
+    images = [record["logs"]["visualization_path"] for record in records]
+    name = "visualization/departure_1__3000000000"
+    assert images == [f"{name}.png", f"{name}__1.png", f"{name}__2.png"]
+    assert [(tmp_path / image).read_text() for image in images] == [r["case_id"] for r in records]
 
 
 def test_merged_report_preserves_evaluator_aggregates_and_diagnostics(tmp_path):
@@ -2206,7 +2239,14 @@ def test_caller_policy_selects_evaluators_names_and_groups(tmp_path, monkeypatch
 
 
 def span_policy_run(
-    tmp_path, monkeypatch, span_policy, case_policy=None, count=1, recording="none"
+    tmp_path,
+    monkeypatch,
+    span_policy,
+    case_policy=None,
+    count=1,
+    recording="none",
+    with_metadata=False,
+    tag_groups=(),
 ):
     """Run `count` copies of one Scene through the Scene job with `span_policy` (and `case_policy`)."""
     from e2e_devkit.evaluation.open_loop import job
@@ -2224,6 +2264,9 @@ def span_policy_run(
         def close(self):
             pass
 
+    if with_metadata:
+        Source.sample_metadata = lambda self, index: items[index].scene_metadata
+
     def build(spec, **kwargs):
         if spec.get("factory") == "project:span":
             return span_policy
@@ -2237,6 +2280,7 @@ def span_policy_run(
         driver={},
         span_policy={"factory": "project:span"},
         case_policy=None if case_policy is None else {"factory": "project:case"},
+        tag_groups=tag_groups,
         recording=recording,
         output=str(tmp_path),
         evaluators={"departure": {"type": "departure"}},
@@ -2277,6 +2321,31 @@ def test_a_span_policy_value_that_is_not_a_positive_number_is_that_case_s_error(
         count=2,
     )
     assert report["errors"] == 1 and report["completed"] == 2
+
+
+@pytest.mark.parametrize("with_metadata", [False, True])
+def test_a_case_policy_that_raises_is_that_case_s_error(tmp_path, monkeypatch, with_metadata):
+    """A sample that the case policy cannot classify fails alone and still counts in its groups."""
+    from e2e_devkit.evaluation.open_loop.policy import CaseOptions
+
+    def choose(sample):
+        if sample.scene_id == "sample-0":
+            raise KeyError("test_kind")
+        return CaseOptions()
+
+    report, records = span_policy_run(
+        tmp_path,
+        monkeypatch,
+        lambda sample, stamp: None,
+        case_policy=choose,
+        count=2,
+        with_metadata=with_metadata,
+        tag_groups=("weather",),
+    )
+    assert report["errors"] == 1 and report["completed"] == 2
+    assert "test_kind" in records["sample-0"]["errors"]["source"]
+    assert "departure" in records["sample-1"]["evaluators"]
+    assert report["group_counts"]["weather:none"]["errors"] == 1
 
 
 def test_the_configuration_fingerprint_ignores_rank_topology_only():
@@ -2533,6 +2602,19 @@ def test_merge_refuses_ranks_that_leave_a_case_uncovered(tmp_path):
     with pytest.raises(ValueError, match="exactly once"):
         job.merge(config)
     assert not (tmp_path / "report.json").exists()
+
+
+def test_case_records_of_another_format_version_are_refused(tmp_path):
+    """The results of another devkit are computed again, never read."""
+    writer = ResultWriter(tmp_path)
+    writer.reset()
+    writer.write_result(EvaluationResult(case_id="case"), {})
+    writer.flush()
+    assert list(case_records(tmp_path)) == ["case"]
+    lines = writer.cases_path.read_text()
+    writer.cases_path.write_text(lines.replace('"version": 1', '"version": 2'))
+    with pytest.raises(ValueError, match="'t4.open-loop.result' version 2"):
+        case_records(tmp_path)
 
 
 @pytest.mark.parametrize("saved", [[], ["case", "other"]])

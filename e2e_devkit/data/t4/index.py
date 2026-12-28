@@ -15,6 +15,7 @@ from t4scene.protobuf import t4_scene_pb2 as pb
 from e2e_devkit.common.artifact_io import fingerprint
 from e2e_devkit.common.validation import require_int
 from e2e_devkit.data.t4.constants import SCENE_INDEX_FORMAT
+from e2e_devkit.data.t4.recording import is_dataset_relative
 from e2e_devkit.data.window_id import parse_window_id
 from e2e_devkit.maps.resources import read_map_resource
 
@@ -39,8 +40,7 @@ def sample_metadata(row: Mapping[str, Any]) -> SceneMetadata:
 
 def map_paths(content: dict[str, Any]) -> dict[str, str]:
     """The map resource file of each SHA-256 map ID an index lists."""
-    # An index of anchors alone may list no maps: a recording's header names its map.
-    maps = content.get("maps", {} if "runs" in content or not content else None)
+    maps = content.get("maps")
     if not isinstance(maps, dict) or any(
         not isinstance(key, str)
         or _SHA.fullmatch(key) is None
@@ -175,11 +175,7 @@ def stored_samples(
             raise ValueError("current_index outside stored Scene")
         if "scene_manifest" in row:
             manifest = row["scene_manifest"]
-            if (
-                not isinstance(manifest, str)
-                or Path(manifest).is_absolute()
-                or ".." in Path(manifest).parts
-            ):
+            if not isinstance(manifest, str) or not is_dataset_relative(manifest):
                 raise ValueError("scene_manifest must be dataset-relative")
             if not isinstance(row.get("recording_digest"), str) or not _SHA.fullmatch(
                 row["recording_digest"]
@@ -187,7 +183,7 @@ def stored_samples(
                 raise ValueError("Scene manifests require a recording_digest")
         if "first_frame" in row:
             require_int(row["first_frame"], "first_frame", minimum=0)
-        if Path(row["path"]).is_absolute() or ".." in Path(row["path"]).parts:
+        if not is_dataset_relative(row["path"]):
             raise ValueError("Scene path must be dataset-relative")
         start = require_int(row.get("start_time_ns"), "start_time_ns")
         anchor = require_int(row.get("anchor_time_ns"), "anchor_time_ns")
@@ -284,13 +280,14 @@ class RangeIndex:
 
 
 def dataset_snapshot(raw: bytes, root: Path, paths: Iterable[str]) -> str:
-    """The identity of a Scene dataset: its index bytes and the size and mtime of its payloads.
+    """The identity of a Scene dataset: its index bytes and the size of its payloads.
 
     ``raw`` is the index file's content. ``root`` is the root the Source resolved when it opened.
     ``paths`` are the dataset-relative payloads the caller selects (de-duplicated and sorted here).
-    For each, the file's size and modification time now are included, None for one that cannot be
-    stat-ed. Republishing a Scene at the same path, even under the same Scene ID, changes the
-    identity. It costs one stat per path.
+    For each, the file's size now is included, None for one that cannot be stat-ed. It costs one
+    stat per path. File times are left out, so a copy of a dataset has the same identity. A Scene
+    file rewritten at the same size under an unchanged index is not seen here: the index holds its
+    SHA-256, which reading checks (stored windows read with ``validate=False`` are not checked).
 
     A data list's index holds the content digests of its recordings, so its bytes identify them.
     """
@@ -300,7 +297,7 @@ def dataset_snapshot(raw: bytes, root: Path, paths: Iterable[str]) -> str:
             stat = (root / relative).stat()
         except OSError:
             # Recorded as missing: the case that reads the file fails on its own.
-            files.append([relative, None, None])
+            files.append([relative, None])
         else:
-            files.append([relative, stat.st_size, stat.st_mtime_ns])
+            files.append([relative, stat.st_size])
     return fingerprint({"index": hashlib.sha256(raw).hexdigest(), "files": files})

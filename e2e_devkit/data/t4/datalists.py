@@ -10,12 +10,15 @@ dataset index instead. The list contract is independent of evaluation policy.
 
 from __future__ import annotations
 
+import itertools
 import json
+import numbers
 import os
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -30,12 +33,15 @@ from typing import (
     TypeVar,
 )
 
+import numpy as np
+
 from e2e_devkit.common.artifact_io import (
     file_sha256,
     fingerprint,
     write_json_atomic,
     write_text_atomic,
 )
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.parallel import parallel_map
 from e2e_devkit.common.provenance import build_provenance
 from e2e_devkit.common.validation import (
@@ -52,7 +58,7 @@ from e2e_devkit.data.t4.constants import (
 from e2e_devkit.data.t4.temporal import TemporalSpec
 
 from .index import RangeIndex, dataset_snapshot
-from .recording import recording_directory
+from .recording import is_dataset_relative, recording_directory
 from .references import RangeRef, Row
 from .runs import RowView, duplicate_row_samples, encode_runs, expand_runs, is_encoding
 
@@ -62,6 +68,14 @@ if TYPE_CHECKING:
     from .stored import StoredScene
 
 Item = TypeVar("Item")
+
+
+def list_destination(path: str | Path, *indexes: Path) -> Path:
+    """The resolved file to write a data list to; one of the dataset `indexes` it reads is refused."""
+    path = Path(path).resolve()
+    if path in indexes:
+        raise DevkitError(f"{path}: a data list cannot overwrite its dataset index")
+    return path
 
 
 class T4DataList(ABC, Generic[Item]):
@@ -160,9 +174,7 @@ class RangeDataList(T4DataList[RangeRef]):
         return result
 
     def write(self, path: str | Path) -> Path:
-        path = Path(path).resolve()
-        if path == self.index:
-            raise ValueError("a data list cannot overwrite its dataset index")
+        path = list_destination(path, self.index)
         lengths = {ref.num_rows for ref in self}
         spec: dict[str, Any] = {
             "format": RANGE_LIST_FORMAT,
@@ -199,13 +211,6 @@ _HEADER_KEYS = ("format", "dataset_index", "sha256", "n_scenes", "n_rows", "prov
 DEVKIT_RUNTIME_SLOT = "devkit_runtime"
 #: The slot read-time centre thinning records under.
 RESTRIDE_SLOT = "center_stride"
-
-
-def is_safe_scene_path(scene: str) -> bool:
-    """Whether ``scene`` is a safe repository-relative scene path."""
-    normalized = str(scene).replace("\\", "/")
-    path = PurePosixPath(normalized)
-    return not path.is_absolute() and ".." not in path.parts
 
 
 #: Resolved content identities of the Dataset's selected Scenes, kept in memory only.
@@ -284,6 +289,13 @@ def _recorded_center_stride(manifest: Mapping[str, Any]) -> Optional[int]:
     return max(strides, default=None)
 
 
+def _encoding(rows: Sequence[Row], stride: Optional[int]) -> Tuple[List[str], List[List[int]]]:
+    """The scene table and runs a written list stores for `rows`: `encode_runs` at `stride`."""
+    if isinstance(rows, RowView) and is_encoding(rows, stride):
+        return rows.scene_dirs, rows.runs
+    return encode_runs(rows, stride=stride)
+
+
 def _spans_several_centres(run: Sequence[int]) -> bool:
     """Whether a `(scene, start, stop, step)` run holds several centres.
 
@@ -326,7 +338,7 @@ class AnchorDataList(T4DataList[Row]):
 
     @classmethod
     def load(cls, path: str | Path) -> AnchorDataList:
-        path = Path(path)
+        path = Path(path).resolve()
         return data_list_from_spec(_read_data_list_spec(path), path)
 
     def map_key(self, scene: str) -> str | None:
@@ -528,8 +540,10 @@ class AnchorDataList(T4DataList[Row]):
         :param tool: what is doing the writing, recorded in the provenance block.
         :param extra_manifest: additional manifest entries to record.
         :return: the written path.
+        :raises ValueError: for rows that `load` would refuse: none, a repeated row or a centre
+            outside its Scene.
         """
-        path = Path(path)
+        path = list_destination(path, self.dataset.path)
         manifest = {k: v for k, v in self.manifest.items() if k not in ("dataset_index", "sha256")}
         # A list carried over from a load or a filter carries the stamp of the file it came from.
         # This file is written by this run, so that stamp becomes ``derived_from``: the parent's
@@ -542,11 +556,7 @@ class AnchorDataList(T4DataList[Row]):
                 stamp["derived_from"] = dict(inherited)
             manifest["provenance"] = stamp
         # Preserve build/runtime spacing; filtered holes are run boundaries.
-        stride = _recorded_center_stride(manifest)
-        if isinstance(self.rows, RowView) and is_encoding(self.rows, stride):
-            scenes, runs = self.rows.scene_dirs, self.rows.runs
-        else:
-            scenes, runs = encode_runs(self.rows, stride=stride)
+        scenes, runs = _encoding(self.rows, _recorded_center_stride(manifest))
         manifest.update(
             {
                 "format": ANCHOR_LIST_FORMAT,
@@ -554,8 +564,11 @@ class AnchorDataList(T4DataList[Row]):
                 "n_rows": len(self.rows),
             }
         )
+        # What `load` refuses is not written.
+        _validate_data_list_rows(path, manifest, self.rows)
+        _require_centres_in_scenes(path, scenes, runs, self.dataset)
         manifest.pop("root", None)
-        manifest["dataset_index"] = os.path.relpath(self.dataset.path, path.resolve().parent)
+        manifest["dataset_index"] = os.path.relpath(self.dataset.path, path.parent)
         manifest["sha256"] = self.dataset.digest
         # The header is pretty-printed but each scene and run takes one line: with indent=2 every
         # entry would take four to six lines. json stays the only serializer: the bulk blocks go in
@@ -627,6 +640,23 @@ def _validate_data_list_rows(
         )
 
 
+def _require_centres_in_scenes(
+    path: Path | str, scenes: Sequence[str], runs: Sequence[Sequence[int]], dataset: RangeIndex
+) -> None:
+    """Refuse runs with a centre that is not a row of its stored Scene."""
+    scene, start, stop, step = np.asarray(runs, dtype=np.int64).T
+    rows = np.asarray([dataset[name]["rows"] for name in scenes], dtype=np.int64)
+    last = start + (stop - 1 - start) // step * step
+    outside = np.flatnonzero((start < 0) | (last >= rows[scene]))
+    if outside.size:
+        run = outside[0]
+        name = scenes[scene[run]]
+        centre = start[run] if start[run] < 0 else last[run]
+        raise ValueError(
+            f"{path}: {name}: centre {centre} is outside the stored Scene's {rows[scene[run]]} rows"
+        )
+
+
 def load_data_list(path: str | Path) -> AnchorDataList | RangeDataList:
     """Resolve a compact recording list or a list of indexed Scene spans."""
     path = Path(path).resolve()
@@ -658,6 +688,7 @@ def data_list_from_spec(
     dataset = RangeIndex(index)
     if spec.get("sha256") != dataset.digest:
         raise ValueError("anchor dataset index changed")
+    _require_centres_in_scenes(path, rows.scene_dirs, rows.runs, dataset)
     result = AnchorDataList.from_dataset(dataset, rows, manifest=manifest)
     result.path = path
     return result
@@ -699,7 +730,8 @@ def list_snapshot(data_list: AnchorDataList | RangeDataList) -> str:
     files of the recordings the list references only (one stat each, under the root the index
     resolved, `dataset_snapshot`), the references in order (a range span with its perception mode)
     and, for anchors, the temporal window that cuts them. No recording is opened: the index holds
-    every recording's content digest.
+    every recording's content digest. Anchors count as `write` stores them, at the recorded centre
+    stride, so how the runs in memory or in the file are split does not change the identity.
     """
     if isinstance(data_list, RangeDataList):
         index = data_list.range_index
@@ -712,7 +744,7 @@ def list_snapshot(data_list: AnchorDataList | RangeDataList) -> str:
         scenes = {ref.scene_id for ref in data_list}
     else:
         index = data_list.dataset
-        rows = data_list.scene_table_and_runs()
+        rows = _encoding(data_list.rows, _recorded_center_stride(data_list.manifest))
         temporal = data_list.manifest.get("temporal")
         scenes = set(rows[0])
     paths = [index.by_id[scene]["path"] for scene in scenes]
@@ -778,30 +810,59 @@ def _read_rows(spec: Mapping[str, Any], path: Path) -> Tuple[RowView, List[str]]
             scene = require_text(scene, "data-list scene")
         except ValueError as error:
             raise ValueError(f"{path}: invalid data-list scene {scene!r}: {error}") from error
-        if not is_safe_scene_path(scene):
+        if not is_dataset_relative(scene):
             raise ValueError(f"{path}: scene path must be relative and stay below root: {scene!r}")
         scenes.append(scene)
+    if len(set(scenes)) != len(scenes):
+        # The rows of the two entries could repeat each other unseen: the check compares entries.
+        repeated = Counter(scenes).most_common(1)[0][0]
+        raise ValueError(f"{path}: the scene table names {repeated!r} more than once")
 
     raw_runs = spec.get("runs", [])
     if not isinstance(raw_runs, list):
         raise ValueError(f"{path}: data-list runs must be a JSON array")
 
-    runs: List[List[int]] = []
-    for run in raw_runs:
-        if not isinstance(run, (list, tuple)) or len(run) != 4:
-            raise ValueError(f"{path}: invalid data-list run: {run!r}")
-        try:
-            index = require_int(run[0], "data-list run scene index", minimum=0)
-            start = require_int(run[1], "data-list run start")
-            stop = require_int(run[2], "data-list run stop")
-            step = require_int(run[3], "data-list run step", minimum=1)
-        except ValueError as error:
-            raise ValueError(f"{path}: invalid data-list run {run!r}: {error}") from error
-        if not 0 <= index < len(scenes):
-            raise ValueError(f"{path}: data-list run names scene {index}, outside the scene table")
-        if stop <= start:
-            raise ValueError(f"{path}: invalid data-list run: {run!r}")
-        runs.append([index, start, stop, step])
-
-    scene_idx, centre = expand_runs(runs)
+    table, runs = _run_table(raw_runs, len(scenes), path)
+    scene_idx, centre = expand_runs(table)
     return RowView(scenes, scene_idx, centre, runs=runs), scenes
+
+
+def _run_table(
+    runs: Sequence[Any], n_scenes: int, path: Path
+) -> Tuple[np.ndarray, Sequence[Sequence[int]]]:
+    """The parsed `runs` checked as a whole: an ``[N, 4]`` int64 table, and them as Python ints.
+
+    The checks pass over the runs in C; only a list that fails them is walked run by run, to
+    name the first bad one.
+    """
+    shaped = set(map(type, runs)) <= {list, tuple} and set(map(len, runs)) <= {4}
+    kinds = set(map(type, itertools.chain.from_iterable(runs))) if shaped else set()
+    if not shaped or not all(
+        issubclass(kind, numbers.Integral) and kind is not bool for kind in kinds
+    ):
+        for run in runs:
+            _require_run(run, n_scenes, path)
+    table = np.fromiter(itertools.chain.from_iterable(runs), np.int64, 4 * len(runs)).reshape(-1, 4)
+    scene, start, stop, step = table.T
+    bad = (scene < 0) | (scene >= n_scenes) | (stop <= start) | (step < 1)
+    if bad.any():
+        _require_run(runs[int(bad.argmax())], n_scenes, path)
+    # Parsed JSON holds Python ints already; other integers, from a spec built in code, are converted.
+    return table, runs if kinds == {int} else table.tolist()
+
+
+def _require_run(run: Any, n_scenes: int, path: Path) -> None:
+    """Refuse a parsed run that is not ``[scene index, start, stop, step]``."""
+    if not isinstance(run, (list, tuple)) or len(run) != 4:
+        raise ValueError(f"{path}: invalid data-list run: {run!r}")
+    try:
+        index = require_int(run[0], "data-list run scene index", minimum=0)
+        start = require_int(run[1], "data-list run start")
+        stop = require_int(run[2], "data-list run stop")
+        require_int(run[3], "data-list run step", minimum=1)
+    except ValueError as error:
+        raise ValueError(f"{path}: invalid data-list run {run!r}: {error}") from error
+    if not 0 <= index < n_scenes:
+        raise ValueError(f"{path}: data-list run names scene {index}, outside the scene table")
+    if stop <= start:
+        raise ValueError(f"{path}: invalid data-list run: {run!r}")

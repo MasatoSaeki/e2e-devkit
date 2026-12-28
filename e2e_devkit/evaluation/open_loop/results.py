@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from e2e_devkit.common.artifact_io import atomic_file, fingerprint, stamp
+from e2e_devkit.common.artifact_io import atomic_file, check_stamp, fingerprint, stamp
 from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.evaluation.base.evaluator import EvaluatorResult
 from e2e_devkit.evaluation.base.result import EvaluationResult
@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from e2e_devkit.evaluation.runner import EvaluationRunner
 
 CASES = "cases.jsonl"
+CASE_RECORD_FORMAT = "t4.open-loop.result"
+CASE_RECORD_VERSION = 1
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +38,16 @@ def _last_records(path: str | Path) -> dict[str, dict[str, Any]]:
     """The records of the JSON Lines file ``path`` by case ID, the last line of a case winning.
 
     A last line without its newline (cut off by an interrupted write) is left out with a warning.
-    Any other malformed line is refused.
+    Any other malformed line is refused, and so is a record of another format or version.
     """
     lines = Path(path).read_text(encoding="utf-8").split("\n")
     if lines[-1]:
         logger.warning("%s: left out its incomplete last line (an interrupted write)", path)
-    return {record["case_id"]: record for record in map(json.loads, lines[:-1])}
+    records = {}
+    for record in map(json.loads, lines[:-1]):
+        check_stamp(record, CASE_RECORD_FORMAT, CASE_RECORD_VERSION, what=f"a record of {path}")
+        records[record["case_id"]] = record
+    return records
 
 
 def case_records(rank_directory: str | Path) -> dict[str, dict[str, Any]]:
@@ -82,19 +88,22 @@ class ResultWriter:
         self._pending.clear()
 
     def visualization_path(self, info: Mapping[str, Any]) -> Path:
-        """Reserve a PNG name for one case selected for drawing."""
+        """Reserve a PNG name for one case selected for drawing.
+
+        A name that another case has already taken also gets the case's source index.
+        """
         label = info["output_name"] or info["case_id"]
         safe = re.sub(r"[^\w.-]+", "_", label).strip("._")[:120] or "case"
         name = f"{safe}__{info['frame_time_ns']}.png"
         if name in self._images:
-            raise ValueError(f"duplicate artifact name: {name}")
+            name = f"{safe}__{info['frame_time_ns']}__{info['source_index']}.png"
         self._images.add(name)
         return self.directory / "visualization" / name
 
     def write_result(self, result: EvaluationResult, metadata: Mapping[str, Any]) -> None:
         """Serialize a score once for both durable cases and per-evaluator details."""
         payload = {
-            **stamp("t4.open-loop.result", 1),
+            **stamp(CASE_RECORD_FORMAT, CASE_RECORD_VERSION),
             "case_id": result.case_id,
             "passed": result.passed,
             "evaluators": encode({name: vars(value) for name, value in result.evaluators.items()}),
@@ -142,6 +151,9 @@ def summarize(
 ) -> dict[str, Any]:
     """Group the cases; each evaluator owns the numerical reduction of its group.
 
+    ``evaluator_counts`` states, for every configured evaluator, how many of its cases it
+    ``scored``, failed on (``errors``) or got no Scene or valid plan for (``unavailable``).
+
     With ``tag_prefixes`` (a configuration's ``tag_groups``) the report also states
     ``balanced``: per prefix, the class-balanced mean of ``balanced_means``.
     """
@@ -149,12 +161,21 @@ def summarize(
     context_coverage: dict[str, dict[str, Any]] = {}
     empty = dict.fromkeys(("completed", "errors", "passed", "failed", "unjudged"), 0)
     group_counts: defaultdict[str, dict[str, int]] = defaultdict(empty.copy)
+    evaluator_counts = {
+        name: {"scored": 0, "errors": 0, "unavailable": 0} for name in evaluation.evaluators
+    }
     seen = set()
     for result, metadata in records:
         if result.case_id in seen:
             raise ValueError("duplicate case in aggregation")
         seen.add(result.case_id)
         verdict = result.passed
+        evaluated = result.errors.keys().isdisjoint(("source", "runtime.prediction"))
+        for name, counts in evaluator_counts.items():
+            if name in result.evaluators:
+                counts["scored"] += 1
+            elif f"evaluator.{name}" in result.errors:
+                counts["errors" if evaluated else "unavailable"] += 1
         labels = dict.fromkeys(("all", *metadata.get("groups", [])))
         for label in labels:
             totals = group_counts[label]
@@ -181,6 +202,7 @@ def summarize(
         **group_counts.get("all", empty),
         **aggregate_groups(evaluation, groups, tag_prefixes),
         "group_counts": dict(group_counts),
+        "evaluator_counts": evaluator_counts,
     }
     if context_coverage:
         report["proposal_context"] = context_coverage

@@ -71,7 +71,10 @@ def front_camera_for_scene(scene_dir: str | Path) -> str:
 
     scene_dir = Path(scene_dir)
     if not available_cameras(scene_dir):
-        raise ValueError(f"{scene_dir}: no camera to render (mp4 needs e2e-devkit[video])")
+        raise ValueError(
+            f"{scene_dir}: no camera to render (an mp4 needs e2e-devkit[video] and a"
+            " compression_manifest.json that maps its frames)"
+        )
     # Roof and signal-head views are excluded before both the geometric pick and the name
     # fallback, so the fallback never returns one when it is all a scene stores.
     road_facing = [

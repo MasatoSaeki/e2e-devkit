@@ -10,15 +10,17 @@ Require the GitHub Actions `ci` check on `main` and `dev`, with the branch up to
 before merging; the setting lives in the repository, not in the workflow files.
 The `ci` job runs even when prerequisites fail and rejects failed, cancelled
 and unexpectedly skipped prerequisites. A successful plan explicitly permits
-runtime jobs to skip only for a known documentation-only PR. Missing or invalid
-plans fail the gate too. Do not require individual matrix cells: `ci` aggregates
-static checks, every Python shard, the installed package, ROS, and recorded data.
+runtime jobs to skip only for a known documentation-only PR, which runs `docs`
+in their place. Missing or invalid plans fail the gate too. Do not require individual
+matrix cells: `ci` aggregates static checks, `docs`, every Python shard, the installed
+package, ROS, and recorded data.
 
 ## What runs
 
 | Job | Contract |
 | --- | --- |
 | static | Ruff and checksum-verified actionlint; development tools only |
+| docs | Documentation-only PRs: the tests of what the Markdown files name (`tests/test_doc_imports.py`); every other run has them in its Python shards |
 | Python 3.12 (3 shards) | All extras, mypy, CPU regression; deptry and required synthetic-data integration once; one-off checks run in shard 1 |
 | package | Build the sdist and wheel, install into a fresh environment without any extra, and exercise the T4Scene dataset API, import every module (a module may fail only on a module of an extra or of ROS, which `t4e2e` answers with the install) and run every command's `--help` outside the checkout |
 | ros | The official `ros:jazzy-ros-base` container (Ubuntu 24.04, pinned by digest), system Python 3.12, ROS Jazzy and pinned Autoware messages; actual bag tests must pass without skips |
@@ -27,9 +29,9 @@ static checks, every Python shard, the installed package, ROS, and recorded data
 The plan always runs static checks. Only `README.md`,
 `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 `CHANGELOG.md`, `CODE_OF_CONDUCT.md`, and documentation (`.md`, `.rst`, `.png`, `.jpg`, `.svg`) under
-`docs/` qualify for the shorter PR run. Mixed changes, deletions outside that
-allowlist, executable documentation, unknown paths, and an empty diff run the
-entire suite. Renames consider both paths. Source, tests, fixtures,
+`docs/` qualify for the shorter PR run: static checks and `docs`. Mixed changes,
+deletions outside that allowlist, executable documentation, unknown paths, and an empty
+diff run the entire suite. Renames consider both paths. Source, tests, fixtures,
 dependencies and workflow changes all run the full contract because these
 modules share readers and test helpers. Main pushes, merge queues, manual
 runs and releases always run everything. Nightly ROS integration also
@@ -50,7 +52,8 @@ The mutually exclusive `torch-default` and `ci-cpu` groups select PyPI and
 the explicit PyTorch CPU index respectively. They are development groups,
 not published extras. The default group, package requirements and existing
 extras keep the normal PyPI runtime. CPU Torch is pinned to the same upstream
-version as the default lock. The package job installs registry dependencies with
+version as the default lock, so update both by hand; Dependabot updates the other direct
+Python dependencies in `uv.lock` weekly. The package job installs registry dependencies with
 hashes from the lockfile and resolves T4Scene from the release tag pinned in the devkit
 wheel metadata. Both runtime and package jobs fetch the pinned SDK from its public
 HTTPS Git URL.
@@ -125,8 +128,8 @@ The archive holds one simulated drive in CARLA's Town10HD, recorded with the
 three cameras (half-size JPEG) and the LiDAR (one point in eight). It contains no real street
 data. The drive has no pedestrians, its traffic lights are always green, and its clock has no
 jitter; tests of those cases build their own scenes. `t4_dataset/lists/ci/carla.json` lists its
-scoring windows. `fixture.json` (format version 4) records the hash of the build script, the
-scene of the closed-loop test, and the SHA-256 of every packaged file.
+scoring windows. `fixture.json` (format version 4) records the hash of the build script and
+the SHA-256 of every packaged file.
 
 Build a new archive from a recording that ACS exported as `*_partNN.t4scene.pb` files and one
 `*.map.pb`. Work from a clean checkout, with the recording and the output under paths that
@@ -163,10 +166,10 @@ here and in `docs/tutorial.ipynb`, which downloads the same archive.
 
 The repository token has the `contents: read` permission needed to download
 the asset. The data job checks the pinned digest before extracting
-with Python's safe `data` filter and restores `T4E2E_TEST_ROOT` and the explicit
-closed-loop scene from the fixture. It runs the CPU tests marked `data` of the closed-loop rollout of
-the pinned scene, the list provenance, the NavSim versions on a recorded window and the tutorial notebook (the ROS bag
-tests are marked `data` too and run in the ROS job). Every selected test must pass without skips; ROS bag
+with Python's safe `data` filter and sets `T4E2E_TEST_ROOT`. It runs the CPU tests marked
+`data` of the closed-loop rollout of the pinned scene, the list provenance, the NavSim versions
+on a recorded window and the tutorial notebook (the ROS bag tests are marked `data` too and run
+in the ROS job). Every selected test must pass without skips; ROS bag
 tests run separately in the required ROS job.
 
 The required closed-loop smoke starts at the middle valid center and runs three

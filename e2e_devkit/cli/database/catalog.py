@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from e2e_devkit.cli.options import add_workers_option, output_path, print_json
+from e2e_devkit.cli.options import add_workers_option, at_least, output_path, print_json
 from e2e_devkit.database.catalog.publish import DEFAULT_KEEP, DEFAULT_RETENTION_DAYS
 
 
@@ -60,11 +60,8 @@ def _sql(args: argparse.Namespace) -> int:
     with open_catalog(args.catalog) as catalog:
         if args.store:
             catalog.attach_store(args.store)
-        rows = catalog.sql(args.statement, args.params)
-        header = (
-            None if args.no_header or not rows else catalog.columns(args.statement, args.params)
-        )
-        print_tsv(rows, header)
+        names, rows = catalog.select(args.statement, args.params)
+        print_tsv(rows, None if args.no_header or not rows else names)
     return 0
 
 
@@ -98,6 +95,7 @@ def _refresh(args: argparse.Namespace) -> int:
     from e2e_devkit.database.catalog.build import build
     from e2e_devkit.database.catalog.publish import read_manifest, resolve
 
+    _refuse_dirty(f"the catalog at {args.catalog}")
     previous = read_manifest(resolve(args.catalog))
     manifest = build(
         Path(previous["root"]),
@@ -192,13 +190,13 @@ def add_catalog_commands(parser: argparse.ArgumentParser) -> None:
     prune.add_argument("--catalog", type=Path, required=True, help="catalog pointer")
     prune.add_argument(
         "--older-than",
-        type=float,
+        type=at_least(0, float),
         default=DEFAULT_RETENTION_DAYS,
         help="remove only versions older than this many days; 0 removes regardless of age",
     )
     prune.add_argument(
         "--keep",
-        type=int,
+        type=at_least(0),
         default=DEFAULT_KEEP,
         help="never remove the N newest, whatever --older-than says",
     )
@@ -209,7 +207,7 @@ def add_catalog_commands(parser: argparse.ArgumentParser) -> None:
     scenes.add_argument("--where", help="a predicate over scene, interpolated verbatim")
     scenes.add_argument("--params", nargs="*", default=(), help="values for its ? placeholders")
     scenes.add_argument("--columns", default="scene_dir", help="the select list")
-    scenes.add_argument("--limit", type=int, default=50, help="rows to print; 0 for all")
+    scenes.add_argument("--limit", type=at_least(0), default=50, help="rows to print; 0 for all")
     scenes.add_argument(
         "--store", type=Path, help="attach the audit store (its verdict view) first"
     )

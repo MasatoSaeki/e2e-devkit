@@ -86,8 +86,9 @@ class YieldLines:
     cell gives no verdict.
     """
 
+    # A plain dict, which the generated hash cannot take.
     pet_s: Mapping[TrackedObjectType, float] = field(
-        default_factory=lambda: dict(DEFAULT_PET_LINES_S)
+        default_factory=lambda: dict(DEFAULT_PET_LINES_S), hash=False
     )
     entry_gap_s: float = 2.4
     standstill_mps: float = STANDSTILL_MPS
@@ -103,10 +104,6 @@ class YieldLines:
         object.__setattr__(self, "pet_s", lines)
         require_float(self.entry_gap_s, "entry_gap_s", minimum=0.0)
         require_float(self.standstill_mps, "standstill_mps", minimum=0.0)
-
-    def __hash__(self) -> int:
-        pet = tuple(sorted((int(kind), value) for kind, value in self.pet_s.items()))
-        return hash((pet, self.entry_gap_s, self.standstill_mps))
 
     def pet_line_s(self, types: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
         """The PET line per road user from `types` (``int(TrackedObjectType)``); NaN without one."""

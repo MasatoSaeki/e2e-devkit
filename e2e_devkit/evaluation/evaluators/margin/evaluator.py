@@ -176,7 +176,7 @@ DEFAULT_LINES_M: dict[str, float] = {
 }
 
 
-@dataclass(frozen=True, kw_only=True, eq=False)
+@dataclass(frozen=True, kw_only=True)
 class MarginConfig:
     """Thresholds of the margin verdict (see the module notes); the defaults define the metric.
 
@@ -204,7 +204,8 @@ class MarginConfig:
     device: a torch device name ("auto" by default: this process's GPU when CUDA is available, else the CPU).
     """
 
-    line_m: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_LINES_M))
+    # A plain dict, which the generated hash cannot take.
+    line_m: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_LINES_M), hash=False)
     standstill_mps: float = STANDSTILL_MPS
     standing_mps: float = AVOIDED_OBJECT_STANDING_MPS
     candidate_vehicle_m: float = 15.0
@@ -252,15 +253,6 @@ class MarginConfig:
             if require_float(getattr(self, name), name, minimum=0.0) > 180.0:
                 raise ValueError(f"{name} must be at most 180")
         object.__setattr__(self, "device", str(resolve_device(self.device)))
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, MarginConfig) and asdict(self) == asdict(other)
-
-    def __hash__(self) -> int:
-        # line_m is a plain dict, which the generated hash cannot take.
-        values = asdict(self)
-        lines = values.pop("line_m")
-        return hash((tuple(sorted(lines.items())), tuple(values.items())))
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)

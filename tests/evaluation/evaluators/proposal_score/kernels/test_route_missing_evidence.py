@@ -26,7 +26,9 @@ def route_scores(
 ):
     config = T4NavSimScorerConfig(device="cpu", version="v2", human_penalty_filter=False)
     trajectory = plan_of(poses)
-    cpu = OracleScorer(config)._score_components(trajectory, scene, metric_names=selected)
+    cpu = OracleScorer(config)._score_components(
+        trajectory, scene, metric_names=selected, simulate=False
+    )
     prepared = _prepare_scene(scene, config, torch.device(device), torch.float64, selected)
     plan = torch.as_tensor(np.vstack([[0.0, 0.0, 0.0], poses]), device=device)
     gpu = _components(plan[None], None, [prepared], config, None, selected, None)

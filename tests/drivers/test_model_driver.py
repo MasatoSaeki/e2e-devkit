@@ -1,5 +1,8 @@
 """Canonical driver composition, worker batches and session hooks."""
 
+import gc
+import weakref
+from contextlib import suppress
 from dataclasses import replace
 
 import numpy as np
@@ -89,6 +92,27 @@ def test_torch_planner_loads_once_without_owning_adapter():
     driver.drive(scene())
     assert model.loads == 1
     assert not hasattr(model, "adapter")
+
+
+def test_a_torch_planner_takes_its_device_as_every_component_does(monkeypatch):
+    import torch
+
+    from e2e_devkit.drivers.contract import TorchPlanner
+
+    class TorchModel(TorchPlanner):
+        def load_model(self):
+            raise NotImplementedError
+
+        def run(self, model, batch):
+            raise NotImplementedError
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    assert TorchModel("auto").device == TorchModel().device == torch.device("cuda", 1)
+    assert TorchModel("cpu").device.type == "cpu"
+    with pytest.raises(ValueError, match="is not a torch device"):
+        TorchModel("gpu")
 
 
 def test_batched_open_loop_factory_returns_driver(tmp_path):
@@ -254,6 +278,27 @@ def test_failed_batch_with_failed_cleanup_raises_the_batch_error():
     with pytest.raises(ValueError, match="decode failed") as caught:
         Cleanup(Model(), BadAdapter()).drive_batch([scene()], [None])
     assert isinstance(caught.value.__cause__, RuntimeError)
+
+
+@pytest.mark.parametrize("kind", [ModelDriver, SessionDriver])
+def test_a_failed_batch_is_freed_with_its_error(kind):
+    """A retry with fewer Scenes needs the memory; the garbage collector would come too late."""
+    freed = []
+
+    class FailingAdapter(Adapter):
+        def convert_output(self, raw, batch):
+            activations = np.empty(1)
+            weakref.finalize(activations, freed.append, True)
+            raise ValueError("decode failed")
+
+    driver = kind(Model(), FailingAdapter())
+    gc.disable()
+    try:
+        with suppress(ValueError):
+            driver.drive_batch([scene()])
+        assert freed
+    finally:
+        gc.enable()
 
 
 def test_final_future_plan_is_rejected_before_any_tick():

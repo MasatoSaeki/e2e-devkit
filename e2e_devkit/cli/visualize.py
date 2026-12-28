@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 from t4scene.data.camera import Camera, Cameras
+from t4scene.data.timestamps import scene_interval_ns
 
 from e2e_devkit.cli.options import fail, output_path, parse_named_paths
 from e2e_devkit.common.timestamps import NOMINAL_RATE_HZ, ns_to_s
@@ -50,10 +52,6 @@ def _render_rollouts(
         ticks = min(len(trace.served), len(lead.served))
         if trace.served[:ticks] != lead.served[:ticks]:
             fail(f"--rollout {label} was served other recorded rows than the first rollout")
-    onsets = {
-        label: event_onsets(torch.tensor([trace.collisions]))[0].nonzero()[:, 0].tolist()
-        for label, trace in traces.items()
-    }
     first, last = lead.start_row + min(lead.served), lead.start_row + max(lead.served)
     selected_rows = (
         {(ref.scene_id, ref.start_row, ref.stop) for ref in listing}
@@ -80,6 +78,13 @@ def _render_rollouts(
                     f" {trace.start_row}, frame id {trace.start_frame_id}) is not an episode of"
                     f" {scene_dir} in the data list"
                 )
+        tick_ns: int = scene_interval_ns(stored.times_ns)  # type: ignore[assignment]
+        onsets = {
+            label: event_onsets(torch.tensor([trace.collisions]), dt=ns_to_s(tick_ns))[0]
+            .nonzero()[:, 0]
+            .tolist()
+            for label, trace in traces.items()
+        }
         span = stored.read(first, last + 1, first)
         with VideoWriter(
             args.output, fps=args.fps or float(NOMINAL_RATE_HZ), crf=args.crf
@@ -199,6 +204,7 @@ def _front_image(
 
     A row without a recorded camera gets an empty `camera` entry.
     """
+    from e2e_devkit.data.plans import plan_horizon_ns
     from e2e_devkit.evaluation.evaluators.trajectory.error import (
         FDE_HORIZON_S,
         final_displacement_error,
@@ -211,9 +217,12 @@ def _front_image(
     scene.cameras = cameras
     captions = {}
     for label, plan in predictions.items():
-        error = None if plan is None else final_displacement_error(scene, plan)
+        if plan is None:
+            continue
+        horizon_s = min(FDE_HORIZON_S, ns_to_s(plan_horizon_ns(plan)))
+        error = final_displacement_error(scene, plan, horizon_s)
         if error is not None:
-            captions[label] = f"{label}   FDE@{FDE_HORIZON_S:g}s {error:.2f}m"
+            captions[label] = f"{label}   FDE@{horizon_s:g}s {error:.2f}m"
     return front_frame(
         scene,
         predictions,
@@ -264,41 +273,43 @@ def run(args: argparse.Namespace) -> int:
         native = native_camera_size(listing.absolute_scene_dir(scene_dir), camera)
         sensors = SensorRequest(lidar=(0,), cameras={camera: (0,)}, image_size_hw=native[::-1])
     source = SceneSource(listing, sensors=sensors)
-    writer = None
     try:
         first = source.window(scene_dir, centers[0])
         fps = args.fps
         if fps is None and len(centers) > 1:
             fps = _timestamp_fps(first, source.window(scene_dir, centers[1]), centers)
-        if args.output.suffix.lower() == ".mp4":
-            writer = VideoWriter(args.output, fps=fps or float(NOMINAL_RATE_HZ), crf=args.crf)
-        for index, center in enumerate(centers):
-            scene = first if index == 0 else source.window(scene_dir, center)
-            predictions = {label: window_plan(index, scene) for label, index in plans.items()}
-            if camera is not None:
-                image = _front_image(
-                    scene, predictions, camera, native, args.height, args.view_range
-                )
-            else:
-                title = f"{scene_dir} @ {center} | {', '.join(predictions) or 'Recorded future'}"
-                image = bev_image(
-                    scene,
-                    predictions,
-                    view_half_m=args.view_range,
-                    title=title,
-                    size=args.height,
-                    north_up=args.north_up,
-                )
-            if writer is not None:
-                writer.write(image)
-            else:
-                from PIL import Image
+        with (
+            VideoWriter(args.output, fps=fps or float(NOMINAL_RATE_HZ), crf=args.crf)
+            if args.output.suffix.lower() == ".mp4"
+            else nullcontext()
+        ) as writer:
+            for index, center in enumerate(centers):
+                scene = first if index == 0 else source.window(scene_dir, center)
+                predictions = {label: window_plan(index, scene) for label, index in plans.items()}
+                if camera is not None:
+                    image = _front_image(
+                        scene, predictions, camera, native, args.height, args.view_range
+                    )
+                else:
+                    title = (
+                        f"{scene_dir} @ {center} | {', '.join(predictions) or 'Recorded future'}"
+                    )
+                    image = bev_image(
+                        scene,
+                        predictions,
+                        view_half_m=args.view_range,
+                        title=title,
+                        size=args.height,
+                        north_up=args.north_up,
+                    )
+                if writer is not None:
+                    writer.write(image)
+                else:
+                    from PIL import Image
 
-                args.output.parent.mkdir(parents=True, exist_ok=True)
-                Image.fromarray(image).save(args.output)
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    Image.fromarray(image).save(args.output)
     finally:
         source.close()
-        if writer is not None:
-            writer.close()
     print(args.output)
     return 0

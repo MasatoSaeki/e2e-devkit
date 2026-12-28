@@ -2,10 +2,13 @@
 along a drive's path, and whether a box lies in a lane running its way."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
+from lanelet2.core import LaneletMap
+from t4scene.data.map import MapData
 
 from e2e_devkit.evaluation.contacts.lane_layout import LaneLayout, PathLaneLayout
 from e2e_devkit.geometry.boxes import ego_shape_corners
@@ -15,6 +18,7 @@ from tests.fixtures.margin import (
     SHAPE,
     TICKS,
     TWO_WAY,
+    add_lanelet,
     ego_poses,
     scene,
     seamed_road,
@@ -108,6 +112,39 @@ def test_a_box_centre_on_a_lanelet_seam_lies_in_a_lane_running_its_way():
         assert layout.same_way(ego_box(offset, RIGHT), [0.0], tolerance_m=0.1).tolist() == [True]
     across = layout.same_way(ego_box(0.0, 0.0), [0.0], tolerance_m=0.1)
     assert across.tolist() == [False]  # across the lane line
+
+
+def test_a_box_wholly_in_one_lane_is_not_cleared_by_another_lane_it_does_not_fit():
+    """Two lanes running +x overlap by 1 m; the box centred in both lies wholly in the first only."""
+    ids, native = iter(range(1, 100)), LaneletMap()
+    add_lanelet(native, ids, [(-50.0, 0.0), (50.0, 0.0)], [(-50.0, -3.5), (50.0, -3.5)])
+    add_lanelet(native, ids, [(-50.0, 2.5), (50.0, 2.5)], [(-50.0, -1.0), (50.0, -1.0)])
+    road = MapData(
+        lanelet_map=native, global_origin_3d=np.eye(4), scope="full", has_elevation=False
+    )
+    layout = LaneLayout(scene(ego_poses(), map_data=road))
+    x, y = np.array([[-2.0, 2.0, 2.0, -2.0]]), np.array([[-1.9, -1.9, 0.0, 0.0]])
+    assert layout.same_way(np.stack((x, y), -1), [0.0], tolerance_m=0.0).tolist() == [True]
+
+
+@pytest.mark.parametrize("road", [TWO_WAY, seamed_road(crossing=True)], ids=["two-way", "junction"])
+def test_boxes_read_together_find_the_ways_each_finds_alone(road):
+    """Boxes of any size and heading, a third of them centred on whole metres, so on seams and lane lines."""
+    rng = np.random.default_rng(0)
+    poses = np.column_stack((rng.uniform([-6, -5], [6, 5], (150, 2)), rng.uniform(-4, 4, 150)))
+    poses[:50, :2] = poses[:50, :2].round()
+    poses[:50, 2] = 0.0
+    shape = [replace(SHAPE, length=length, width=2.0) for length in (1.0, 4.0)]
+    corners = np.concatenate(
+        [ego_shape_corners(torch.tensor(poses), value).numpy() for value in shape]
+    )
+    yaw = np.tile(poses[:, 2], 2)
+    layout = LaneLayout(scene(ego_poses(), map_data=road))
+    for ways in (layout.same_way, layout.enters_way):
+        together = ways(corners, yaw, tolerance_m=0.1)
+        alone = [ways(corners[i][None], yaw[i : i + 1], tolerance_m=0.1)[0] for i in range(300)]
+        assert together.tolist() == alone
+        assert 0 < sum(alone) < 300
 
 
 def test_a_box_reaching_into_a_lane_running_a_way():

@@ -230,6 +230,26 @@ def test_recorded_future_interpolates_component_times_on_configured_grid():
     assert recorded[0, 0] == pytest.approx(1 / 3)
 
 
+@pytest.mark.parametrize("which", ["plan", "previous", "human"])
+def test_a_plan_with_a_nonfinite_pose_is_refused(which):
+    """NaN compares false with every threshold, so it would pass the metrics it reaches."""
+    scene = scene_with_native_map()
+    poses = np.zeros((40, 3))
+    good = plan_of(poses)
+    poses = poses.copy()
+    poses[20, 0] = np.nan
+    bad = plan_of(poses)
+    config = T4NavSimScorerConfig(device="cpu", metric_names=["ego_progress", "extended_comfort"])
+    with pytest.raises(ValueError, match="finite"):
+        T4NavSimScorer(config).score_batch(
+            [bad if which == "plan" else good],
+            [scene],
+            previous_plans=[bad if which == "previous" else good],
+            previous_scenes=[scene],
+            human_plans=[bad if which == "human" else good],
+        )
+
+
 def test_unconsumed_annotation_times_do_not_block_collision_scoring():
     scene = scene_with_native_map()
     empty = scene_boxes(np.empty((0, 9)), np.empty(0, dtype=int))
@@ -274,6 +294,61 @@ def test_ttc_projects_physical_time_on_non_default_grid(interval):
     assert value.item() == 0
 
 
+@pytest.mark.parametrize("version, expected", [("v1", 0.0), ("v2", 1.0)])
+def test_v2_ttc_projects_only_to_the_horizon(version, expected):
+    """A parked car that only the projections of the last poses reach fails v1, as in NavSim v1.1, and passes v2."""
+    scene = scene_with_native_map()
+    # At 5 m/s the ego's front is at 23 m after the 4 s horizon, and v1's last projection at 27.5 m.
+    parked = scene_boxes(np.array([[27.0, 0, 0, 2, 4, 1, 0, 0, 0]]), np.array([0]))
+    scene.annotations = ObjectSequence.from_frames([parked] * len(scene.timestamps_ns))
+    config = T4NavSimScorerConfig(
+        device="cpu",
+        version=version,
+        metric_names=["no_at_fault_collisions", "time_to_collision_within_bound"],
+        human_penalty_filter=False,
+    )
+    drive = plan_of(np.column_stack((np.arange(1, 41) * 0.5, np.zeros((40, 2)))))
+    values = T4NavSimScorer(config).score(drive, scene).values
+    assert values["no_at_fault_collisions"] == 1.0
+    assert values["time_to_collision_within_bound"] == expected
+
+
+def _v2_ttc(plan, scene, **config):
+    """The time to collision of `plan` alone, without the human filter."""
+    config = T4NavSimScorerConfig(
+        device="cpu",
+        version="v2",
+        metric_names=["time_to_collision_within_bound"],
+        human_penalty_filter=False,
+        **config,
+    )
+    return T4NavSimScorer(config).score(plan, scene).values["time_to_collision_within_bound"]
+
+
+def test_v2_ttc_judges_the_last_pose_whose_projection_ends_at_the_horizon():
+    """The car is there on the last row of the horizon only, which the projection from pose 31 alone reads."""
+    scene = scene_with_native_map()
+    frames = [scene_boxes(np.zeros((0, 9)), np.zeros(0, dtype=int))] * len(scene.timestamps_ns)
+    # At 5 m/s the ego's front is at 18.5 m at pose 31 and would pass the car's rear, at 21.8 m,
+    # within 0.9 s. It brakes from there and stays behind it.
+    frames[scene.current_index + 40] = scene_boxes(
+        np.array([[23.8, 0, 0, 2, 4, 1, 0, 0, 0]]), np.array([0])
+    )
+    scene.annotations = ObjectSequence.from_frames(frames)
+    t = np.arange(1, 41) * 0.1
+    braking = np.clip(t - 3.1, 0, 5 / 3.5)
+    x = 5 * np.minimum(t, 3.1) + 5 * braking - 3.5 / 2 * braking**2
+    assert _v2_ttc(plan_of(np.column_stack((x, np.zeros((40, 2))))), scene) == 0.0
+
+
+def test_v2_ttc_is_unavailable_over_a_horizon_shorter_than_its_projection():
+    scene = scene_with_native_map()
+    empty = scene_boxes(np.zeros((0, 9)), np.zeros(0, dtype=int))
+    scene.annotations = ObjectSequence.from_frames([empty] * len(scene.timestamps_ns))
+    drive = plan_of(np.column_stack((np.arange(1, 9) * 0.5, np.zeros((8, 2)))))
+    assert np.isnan(_v2_ttc(drive, scene, horizon_s=0.8))
+
+
 def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
     from e2e_devkit.evaluation.evaluators.proposal_score.evaluator import ProposalScoreEvaluator
 
@@ -285,6 +360,39 @@ def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
     assert scorer.config.horizon_s == 4.0
     with pytest.raises(ValueError, match="interval.*Scene"):
         scorer.scorer.score(plan(0.2, 20), scene)
+
+
+@pytest.mark.parametrize(
+    "offset_m, expected",
+    [
+        (0.0, {"ego_progress": 1.0}),
+        (0.6, {"lane_keeping": 1.0}),
+        (8.0, {"driving_direction_compliance": 0.5}),
+        (8.0, {"traffic_light_compliance": 0.0}),
+    ],
+)
+def test_route_metrics_judge_the_simulated_drive(offset_m, expected):
+    """A plan beside the recorded path: the vehicle starts on the path and only approaches the plan."""
+    scene = scene_with_native_map()
+    poses = np.array(recorded_future(scene, 40, 0.1, current_ego_local=True), dtype=np.float64)
+    poses[:, 1] += offset_m
+    config = T4NavSimScorerConfig(
+        device="cpu", metric_names=list(expected), human_penalty_filter=False
+    )
+    assert T4NavSimScorer(config).score(plan_of(poses), scene).values == pytest.approx(expected)
+
+
+def test_ego_progress_of_a_drive_along_itself_is_full_where_no_vehicle_can_follow_it():
+    """Both drives are simulated, so a recorded path with a jump ahead still gives 1.0 against itself."""
+    scene = scene_with_native_map()
+    poses = np.array(recorded_future(scene, 40, 0.1, current_ego_local=True), dtype=np.float64)
+    poses[20:, 0] += 15.0
+    config = T4NavSimScorerConfig(
+        device="cpu", metric_names=["ego_progress"], human_penalty_filter=False
+    )
+    plan = plan_of(poses)
+    values = T4NavSimScorer(config).score(plan, scene, human_plan=plan).values
+    assert values["ego_progress"] == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("offset_row", [None, "history", "current"])
