@@ -565,14 +565,10 @@ These differences are deliberate:
 
 These differences are not deliberate, and can change in a later release:
 
-- Driving direction, lane keeping, traffic lights and ego progress judge the plan itself. NAVSIM judges
-  the simulated drive that follows the plan, as the other metrics here do.
-- `version: v2` keeps three formulas of NAVSIM v1.1. History comfort filters over the whole window,
-  where NAVSIM v2 filters over 8 and 15 steps. Time to collision judges every pose of the plan,
-  where NAVSIM v2 judges those whose 0.9 s projection ends within the horizon. Driving direction
-  also counts the steps in intersections, which NAVSIM v2 leaves out.
+- With `version: v2`, driving direction also counts the steps in intersections, which NAVSIM v2 leaves
+  out.
 - Driving direction, lane keeping, ego progress and history comfort read the rear axle, where NAVSIM
-  reads the centre of the ego box (for history comfort, since v2).
+  reads the centre of the ego box (for history comfort, since v2, and not for the magnitude jerk).
 - Ego progress is relative to the full progress of the recorded drive. NAVSIM first multiplies each
   progress by the penalties of its drive, so a reference that fails one does not set the scale. v1.1
   also scores the plan by that product: a plan with a collision penalty of 0.5, everything else at 1.0
