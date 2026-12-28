@@ -48,6 +48,7 @@ def test_registrations_of_one_map_share_its_lanes_and_keep_their_own_frame():
     for layout in (again, other):
         assert layout.index is first.index and layout.polygons is first.polygons
         assert layout.successors is first.successors and layout.ids == first.ids
+        assert layout.chains(first.ids[0]) is first.chains(first.ids[0])
     assert np.allclose(first.to_map, np.eye(4)) and not np.allclose(other.to_map, first.to_map)
     # What each episode rebuilt before: the same lanes, polygons, successors and predecessors.
     assert list(first.ids) == list(first.queries.lane_ids)

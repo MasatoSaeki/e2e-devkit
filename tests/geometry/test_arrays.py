@@ -2,15 +2,33 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 import torch
 
 from e2e_devkit.geometry.angles import yaw_to_cos_sin
+from e2e_devkit.geometry.arrays import float64
 from e2e_devkit.geometry.boxes import box_border_distance, box_clearance, box_corners
 from e2e_devkit.geometry.segments import segment_projection
 from e2e_devkit.geometry.transforms import pose_to_local, pose_to_world
 
 FORWARD = [0.0, 0.0, 1.0, 0.0]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_float64_copies_a_tensor_of_any_device_to_the_cpu(device):
+    values = torch.arange(6.0, dtype=torch.float32, device=device).reshape(2, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        copied = float64(values)
+    assert copied.dtype == torch.float64 and copied.device.type == "cpu"
+    copied += 1
+    assert (copied - 1).tolist() == values.tolist() == [[0, 1, 2], [3, 4, 5]]
+
+
+def test_float64_of_a_tensor_that_requires_gradients_keeps_them():
+    assert float64(torch.ones(2, requires_grad=True)).requires_grad
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

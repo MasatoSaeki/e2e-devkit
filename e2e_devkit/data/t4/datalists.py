@@ -36,7 +36,7 @@ from e2e_devkit.common.artifact_io import (
     write_json_atomic,
     write_text_atomic,
 )
-from e2e_devkit.common.errors import refusing
+from e2e_devkit.common.errors import DevkitError, refusing
 from e2e_devkit.common.parallel import parallel_map
 from e2e_devkit.common.provenance import build_provenance
 from e2e_devkit.common.validation import (
@@ -63,6 +63,14 @@ if TYPE_CHECKING:
     from .stored import StoredScene
 
 Item = TypeVar("Item")
+
+
+def list_destination(path: str | Path, *indexes: Path) -> Path:
+    """The resolved file to write a data list to; one of the dataset `indexes` it reads is refused."""
+    path = Path(path).resolve()
+    if path in indexes:
+        raise DevkitError(f"{path}: a data list cannot overwrite its dataset index")
+    return path
 
 
 class T4DataList(ABC, Generic[Item]):
@@ -162,9 +170,7 @@ class RangeDataList(T4DataList[RangeRef]):
         return result
 
     def write(self, path: str | Path) -> Path:
-        path = Path(path).resolve()
-        if path == self.index:
-            raise ValueError("a data list cannot overwrite its dataset index")
+        path = list_destination(path, self.index)
         lengths = {ref.num_rows for ref in self}
         spec: dict[str, Any] = {
             "format": RANGE_LIST_FORMAT,
@@ -286,6 +292,13 @@ def _recorded_center_stride(manifest: Mapping[str, Any]) -> Optional[int]:
     return max(strides, default=None)
 
 
+def _encoding(rows: Sequence[Row], stride: Optional[int]) -> Tuple[List[str], List[List[int]]]:
+    """The scene table and runs a written list stores for `rows`: `encode_runs` at `stride`."""
+    if isinstance(rows, RowView) and is_encoding(rows, stride):
+        return rows.scene_dirs, rows.runs
+    return encode_runs(rows, stride=stride)
+
+
 def _spans_several_centres(run: Sequence[int]) -> bool:
     """Whether a `(scene, start, stop, step)` run holds several centres.
 
@@ -328,7 +341,7 @@ class AnchorDataList(T4DataList[Row]):
 
     @classmethod
     def load(cls, path: str | Path) -> AnchorDataList:
-        path = Path(path)
+        path = Path(path).resolve()
         with refusing(path):
             return data_list_from_spec(_read_data_list_spec(path), path)
 
@@ -532,7 +545,7 @@ class AnchorDataList(T4DataList[Row]):
         :param extra_manifest: additional manifest entries to record.
         :return: the written path.
         """
-        path = Path(path)
+        path = list_destination(path, self.dataset.path)
         manifest = {k: v for k, v in self.manifest.items() if k not in ("dataset_index", "sha256")}
         # A list carried over from a load or a filter carries the stamp of the file it came from.
         # This file is written by this run, so that stamp becomes ``derived_from``: the parent's
@@ -545,11 +558,7 @@ class AnchorDataList(T4DataList[Row]):
                 stamp["derived_from"] = dict(inherited)
             manifest["provenance"] = stamp
         # Preserve build/runtime spacing; filtered holes are run boundaries.
-        stride = _recorded_center_stride(manifest)
-        if isinstance(self.rows, RowView) and is_encoding(self.rows, stride):
-            scenes, runs = self.rows.scene_dirs, self.rows.runs
-        else:
-            scenes, runs = encode_runs(self.rows, stride=stride)
+        scenes, runs = _encoding(self.rows, _recorded_center_stride(manifest))
         manifest.update(
             {
                 "format": ANCHOR_LIST_FORMAT,
@@ -558,7 +567,7 @@ class AnchorDataList(T4DataList[Row]):
             }
         )
         manifest.pop("root", None)
-        manifest["dataset_index"] = os.path.relpath(self.dataset.path, path.resolve().parent)
+        manifest["dataset_index"] = os.path.relpath(self.dataset.path, path.parent)
         manifest["sha256"] = self.dataset.digest
         # The header is pretty-printed but each scene and run takes one line: with indent=2 every
         # entry would take four to six lines. json stays the only serializer: the bulk blocks go in
@@ -703,7 +712,8 @@ def list_snapshot(data_list: AnchorDataList | RangeDataList) -> str:
     files of the recordings the list references only (one stat each, under the root the index
     resolved, `dataset_snapshot`), the references in order (a range span with its perception mode)
     and, for anchors, the temporal window that cuts them. No recording is opened: the index holds
-    every recording's content digest.
+    every recording's content digest. Anchors count as `write` stores them, at the recorded centre
+    stride, so how the runs in memory or in the file are split does not change the identity.
     """
     if isinstance(data_list, RangeDataList):
         index = data_list.range_index
@@ -716,7 +726,7 @@ def list_snapshot(data_list: AnchorDataList | RangeDataList) -> str:
         scenes = {ref.scene_id for ref in data_list}
     else:
         index = data_list.dataset
-        rows = data_list.scene_table_and_runs()
+        rows = _encoding(data_list.rows, _recorded_center_stride(data_list.manifest))
         temporal = data_list.manifest.get("temporal")
         scenes = set(rows[0])
     paths = [index.by_id[scene]["path"] for scene in scenes]

@@ -8,7 +8,7 @@ from t4scene.requirements import SceneRequirements
 
 from e2e_devkit.common.timestamps import NOMINAL_INTERVAL_S, grid_steps, interval_to_ns, s_to_ns
 from e2e_devkit.common.validation import require_float
-from e2e_devkit.data.plans import future_poses, resample_plans
+from e2e_devkit.data.plans import future_poses, resample_plans, validate_scene_sampling
 from e2e_devkit.evaluation.base.evaluator import (
     Evaluator,
     EvaluatorInput,
@@ -126,6 +126,7 @@ class TrajectoryHitEvaluator(Evaluator):
             scene, output = item.planning_scene, item.planner_output
             if scene is None or output is None:
                 raise ValueError("trajectory hit requires Scene and a PlanningOutput")
+            validate_scene_sampling(scene, int(output.interval_ns))
             speed = scene.current_frame.ego_status.longitudinal_speed  # type: ignore[union-attr]
             if speed is None or not np.isfinite(speed):
                 raise ValueError("trajectory hit requires the ego speed at the anchor")

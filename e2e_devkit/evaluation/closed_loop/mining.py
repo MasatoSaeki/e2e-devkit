@@ -98,7 +98,9 @@ class MiningRules:
         config = require_mapping(config, "mining")
         if unknown := set(config) - set(cls.__dataclass_fields__):
             raise ValueError(f"unknown mining keys {sorted(unknown)}")
-        border_margin_m = float(config.get("border_margin_m", cls.border_margin_m))
+        border_margin_m = require_float(
+            config.get("border_margin_m", cls.border_margin_m), "mining border_margin_m"
+        )
         if not 0.0 <= border_margin_m <= NEAR_MISS_M:
             raise ValueError(
                 f"mining border_margin_m {border_margin_m} is outside 0 to {NEAR_MISS_M} m, the margin"
@@ -106,7 +108,9 @@ class MiningRules:
             )
         return cls(
             border_margin_m=border_margin_m,
-            moving_mps=float(config.get("moving_mps", cls.moving_mps)),
+            moving_mps=require_float(
+                config.get("moving_mps", cls.moving_mps), "moving_mps", minimum=0.0
+            ),
             credit_gap_ticks=require_int(
                 config.get("credit_gap_ticks", cls.credit_gap_ticks), "credit_gap_ticks", minimum=0
             ),
@@ -120,9 +124,9 @@ class MiningRules:
 
 
 def first_offences(
-    results: Mapping[str, torch.Tensor], from_tick: int, rules: MiningRules
+    results: Mapping[str, torch.Tensor], rules: MiningRules
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Each episode's first offence tick at or after ``from_tick`` `(B,)`, its kind, and its start.
+    """Each episode's first offence tick after its first tick `(B,)`, its kind, and its start.
 
     The tick is -1 without an offence. The kind is an index into ``OFFENCES`` (the collision when
     both start on one tick). The third value says whether the episode already offends on its first
@@ -136,7 +140,7 @@ def first_offences(
         ]
     )
     ticks = torch.arange(active.shape[1], device=active.device)
-    first = torch.where(flags & (ticks >= from_tick), ticks, active.shape[1]).amin(-1)
+    first = torch.where(flags & (ticks > 0), ticks, active.shape[1]).amin(-1)
     tick, kind = first.amin(0), (first[1] < first[0]).long()
     return torch.where(tick < active.shape[1], tick, -1), kind, flags[:, :, 0].any(0)
 
@@ -144,7 +148,6 @@ def first_offences(
 def mined_records(
     extras: Sequence[Mapping[str, Any]],
     results: Mapping[str, torch.Tensor],
-    from_tick: int,
     rules: MiningRules,
 ) -> list[dict[str, Any]]:
     """One record per episode of a judged rollout, in row order.
@@ -153,7 +156,7 @@ def mined_records(
 
     - its ``extras``: the route, its recording, the requested start row ``start_row`` and the row
       its frame 0 is served from, ``model_start_row``;
-    - the outcome, the first offence after ``from_tick`` and its tick;
+    - the outcome, the first offence after the first tick and its tick;
     - for a collision, the contact kind and whether it is the ego's fault: the judge's verdict on
       the first contact of the track it overlaps on the offence tick (``NONE`` and not at fault
       without one);
@@ -165,7 +168,7 @@ def mined_records(
     An offence with credited frames also carries the poses `(T, 4)` the ego drove from its first
     credited tick to the offence tick, both included.
     """
-    tick, kind, unclean = first_offences(results, from_tick, rules)
+    tick, kind, unclean = first_offences(results, rules)
     active = results["active"]
     ticks = torch.arange(active.shape[1], device=active.device)
     driven = driven_distance(

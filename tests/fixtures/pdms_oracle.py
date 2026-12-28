@@ -229,7 +229,9 @@ class OracleScorer:
         scene: T4Scene,
         *,
         metric_names: Collection[str],
+        simulate: bool = True,
     ) -> dict[str, Any]:
+        """The components of the plan's simulated drive; without ``simulate`` the plan is the drive."""
 
         validate_scene_sampling(scene, int(plan.interval_ns))
         validate_scene_sampling(scene, interval_to_ns(self.config.interval_s))
@@ -260,21 +262,13 @@ class OracleScorer:
         needs_annotations = bool(
             required.intersection({"no_at_fault_collisions", "time_to_collision_within_bound"})
         )
-        needs_states = bool(
-            required.intersection(
-                {
-                    "no_at_fault_collisions",
-                    "time_to_collision_within_bound",
-                    "history_comfort",
-                    # Upstream reads DAC off the LQR rollout, not the raw plan.
-                    "drivable_area_compliance",
-                }
-            )
-        )
         if needs_map and not isinstance(map_data, MapData):
             raise NavSimScoringError("NavSim scoring requires a public Lanelet2 map")
 
-        states = _simulate(poses, scene, self.config) if needs_states else None
+        # Upstream reads every metric off the LQR rollout, not the raw plan.
+        states = _simulate(poses, scene, self.config) if simulate else None
+        if states is not None:
+            poses = _state_poses(states)
         if required.intersection(
             {
                 "no_at_fault_collisions",
@@ -309,10 +303,10 @@ class OracleScorer:
         labels: list[np.ndarray] = []
         tokens: list[list[str]] = []
         if needs_annotations:
-            # TTC needs up to one second of observations beyond the final plan pose.
+            # v1's TTC needs up to one second of observations beyond the final plan pose.
             observed = self.config.num_steps + (
                 ttc_projection_steps(self.config.interval_s)[-1] + 1
-                if "time_to_collision_within_bound" in required
+                if "time_to_collision_within_bound" in required and self.config.version == "v1"
                 else 1
             )
             # The scorer's checks of the window, then the rows converted one by one: the oracle
@@ -385,9 +379,13 @@ class OracleScorer:
             )
         if "time_to_collision_within_bound" in required:
             length, width, center_offset = ego_footprint(scene.current_frame)
+            judged = scoring_states(frame, _require_states(states))
+            if self.config.version == "v2":
+                # NavSim v2 projects only from the poses whose projection ends within the horizon.
+                judged = judged[: -ttc_projection_steps(self.config.interval_s)[-1]]
             values["time_to_collision_within_bound"] = float(
                 formulas.time_to_collision(
-                    scoring_states(frame, _require_states(states)),
+                    judged,
                     boxes,
                     length,
                     width,
@@ -404,7 +402,7 @@ class OracleScorer:
             )
 
         if "ego_progress" in required:
-            human = _human_poses(scene, self.config)
+            human = _state_poses(_simulate(_human_poses(scene, self.config), scene, self.config))
             ep, ep_gated = formulas.ego_progress_with_gate(poses, human)
             values["ego_progress"] = float(ep)
             coverage["ego_progress_gated"] = float(ep_gated)
@@ -430,6 +428,7 @@ class OracleScorer:
                             scored_states[None],
                             np.arange(scored_states.shape[0], dtype=np.float64)
                             * self.config.interval_s,
+                            "v1",
                         )
                     ).all()
                 )
@@ -592,7 +591,7 @@ def _history_comfort(scene: T4Scene, states: np.ndarray, config: T4NavSimScorerC
         history_states = np.zeros((0, formulas.STATE_SIZE), dtype=np.float64)
     combined = np.concatenate((history_states, states), axis=0)
     times = np.arange(combined.shape[0], dtype=np.float64) * config.interval_s
-    return float(np.asarray(formulas.ego_is_comfortable(combined[None], times)).all())
+    return float(np.asarray(formulas.ego_is_comfortable(combined[None], times, "v2")).all())
 
 
 def _state_poses(states: np.ndarray) -> np.ndarray:

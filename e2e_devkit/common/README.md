@@ -6,7 +6,7 @@ Infrastructure only: it knows no Scene, map, plan or vehicle and imports no othe
 
 | Module | Functions |
 | --- | --- |
-| [timestamps.py](timestamps.py) | The time grid: every time is integer nanoseconds. `ns_to_s()`, `s_to_ns()`, `ns_to_us()` and `s_to_ms()` are the only unit conversions. A Scene's own interval and the alignment of observations to its rows are `data.scene_times`; `NOMINAL_INTERVAL_NS` is used only where no Scene exists (a default setting, a requirement computed before the Scene is read). `whole_steps()` / `grid_steps()` are the one grid check, within `GRID_TOLERANCE_NS`; `FRAME_MATCH_TOLERANCE_NS` is the one planning-instant match. |
+| [timestamps.py](timestamps.py) | The time grid: every time is integer nanoseconds. `ns_to_s()`, `s_to_ns()`, `ns_to_us()` and `s_to_ms()` are the only unit conversions. A Scene's own interval and the alignment of observations to its rows are `data.scene_times`; `NOMINAL_INTERVAL_NS` is used only where no Scene exists (a default setting, a requirement computed before the Scene is read). `whole_steps()` / `grid_steps()` are the one grid check, within `GRID_TOLERANCE_NS`; `covering_steps()` rounds a duration up to whole steps; `FRAME_MATCH_TOLERANCE_NS` is the one planning-instant match. |
 
 ## Configuration and files
 
@@ -23,7 +23,7 @@ coercing configuration.
 `write_text_atomic`, `write_npz_atomic` and `write_csv_atomic`: readers see a
 complete replacement file. `atomic_file()` supplies the underlying temporary-file
 context; `published_mode()` respects the process umask. `read_config()` reads a JSON or YAML
-object strictly; `read_mapping()` and
+object strictly, refusing a key given twice; `read_mapping()` and
 `read_csv_rows()` treat unreadable artifacts as absent. `portable_value()` converts
 values tolerantly to JSON data, whereas `json_value()` rejects unsupported values
 and can require finite numbers. `fingerprint()` hashes a stable configuration
@@ -40,7 +40,7 @@ artifact. These utilities are separate from sample identities and tags.
 
 [devices.py](devices.py) holds `resolve_device()`, the one
 rule behind every `device` setting (`auto`: this process's GPU when CUDA is available, else the
-CPU).
+CPU). A GPU that the process does not see is refused.
 
 ## Ranks, workers, spans and extras
 
@@ -48,7 +48,11 @@ CPU).
 `RANK`, `WORLD_SIZE` and `LOCAL_RANK` a launcher set; `shard()` is the one sharding rule
 (contiguous shares, whole groups when a `group` key is given); `LocalDistributedLauncher` runs
 one process per rank, giving each its GPU through `CUDA_VISIBLE_DEVICES` and pinning it to its own share of the allowed CPUs, pooled with the ranks on the same GPU (`rank_cpus`; `usable_cpus()` stays the rank's equal share of them, and `OMP_NUM_THREADS`, which every OpenMP and BLAS library reads, is set to it in a rank that shares its GPU, unless the user sets it)
-(`devices.resolve_device` is the only consumer of the device); `write_rank_record()` and
+(`devices.resolve_device` is the only consumer of the device). Each rank runs in a process group of
+its own: on SIGHUP, SIGINT, SIGQUIT or SIGTERM the launcher ends the ranks and their children
+(the same signal, then SIGKILL after 10 s), writes `stopped_by` to `orchestration/run.json` and ends
+by that signal. SIGKILL to the launcher or to its process group leaves the ranks running, so stop it
+with SIGTERM and wait for it to end; `write_rank_record()` and
 `read_rank_records()` are the contract every merge starts from (format, version, complete world
 size, one run fingerprint, one devkit). [parallel.py](parallel.py) has `usable_cpus()` and `process_pool()`
 (spawned workers, one thread each). [timing.py](timing.py) has `StageTimer`, the one span

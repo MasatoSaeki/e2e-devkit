@@ -13,12 +13,15 @@ would let a publish landing mid-query mix rows from two builds with nothing to
 show for it.
 
 ``where`` fragments are interpolated, because there is no other way to spell an
-arbitrary predicate.  The connection is read-only over files the caller can
-already read, so the blast radius of a hostile fragment is a slow query.
+arbitrary predicate.  A caller's statement runs only if it is a single one that
+reads, over files the caller can already read.  That guards against mistakes and
+is not a sandbox: DuckDB also counts a function that changes its settings, such
+as ``enable_logging``, as reading.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -36,6 +39,8 @@ __all__ = [
     "Catalog",
     "open_catalog",
 ]
+
+logger = logging.getLogger(__name__)
 
 #: What a catalog can answer about trainability on its own: the scene opened.
 TRAINABLE_DERIVED = "readable"
@@ -106,6 +111,9 @@ class Catalog:
         #: Which tables this catalog actually has.  A build writes no directory
         #: for a table that stayed empty, so a query naming one has to ask first.
         self.tables: set[str] = set()
+        # A table whose files cannot be opened gets no view: a query naming it fails, and
+        # check() reports it.
+        self._unreadable: dict[str, str] = {}
         for name in TABLES:
             files = version / name
             if not files.is_dir():
@@ -113,10 +121,20 @@ class Catalog:
             self.tables.add(name)
             # The files go in as a list, never as SQL or a glob: a directory
             # may hold an apostrophe or a glob character like any other.
-            self._db.read_parquet(
-                [str(path) for path in sorted(files.rglob("*.parquet"))],
-                hive_partitioning=name in _PARTITIONED,
-            ).create_view(name)
+            paths = [str(path) for path in sorted(files.rglob("*.parquet"))]
+            if paths:
+                try:
+                    self._db.read_parquet(
+                        paths, hive_partitioning=name in _PARTITIONED
+                    ).create_view(name)
+                    continue
+                except duckdb.Error as failure:
+                    self._unreadable[name] = str(failure)
+            else:
+                self._unreadable[name] = "its directory holds no Parquet file"
+            logger.warning(
+                "catalog %s: table %s cannot be read: %s", version, name, self._unreadable[name]
+            )
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -175,11 +193,26 @@ class Catalog:
         )
 
     def _run(self, statement: str, params: _Params) -> duckdb.DuckDBPyConnection:
-        """Run a statement; an empty one is refused."""
-        cursor = self._db.execute(statement, _bind(params))
-        if cursor is None:
-            raise DevkitError("the statement is empty")
-        return cursor
+        """Run one statement that reads; refuse anything else."""
+
+        import duckdb
+
+        # DuckDB types WITH, FROM, DESCRIBE, SUMMARIZE and SHOW as SELECT too. EXPLAIN is its own
+        # type and is refused: EXPLAIN ANALYZE runs the statement it explains, a COPY included.
+        statements = self._db.extract_statements(statement)
+        if [s.type for s in statements] != [duckdb.StatementType.SELECT]:
+            raise DevkitError(
+                "a catalog runs only one statement that reads: SELECT, WITH, FROM, DESCRIBE, "
+                "SUMMARIZE or SHOW (a PIVOT must list its values with IN)"
+            )
+        return self._db.execute(statements[0], _bind(params))
+
+    @_refusing_statement()
+    def select(self, statement: str, params: _Params = ()) -> tuple[list[str], list[tuple]]:
+        """:return: the column names and the rows of ``statement``, from one run of it."""
+
+        cursor = self._run(statement, params)
+        return [description[0] for description in cursor.description], cursor.fetchall()
 
     @_refusing_statement()
     def rows(self, statement: str, params: _Params = ()) -> list[dict]:
@@ -190,9 +223,8 @@ class Catalog:
         by name.
         """
 
-        cursor = self._run(statement, params)
-        names = [description[0] for description in cursor.description]
-        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+        names, rows = self.select(statement, params)
+        return [dict(zip(names, row, strict=True)) for row in rows]
 
     def one(self, statement: str, params: _Params = ()) -> Optional[dict]:
         """:return: the first row as a dict, or ``None`` if there is none."""
@@ -210,13 +242,6 @@ class Catalog:
         """
 
         return self._run(statement, params).fetchall()
-
-    @_refusing_statement()
-    def columns(self, statement: str, params: _Params = ()) -> list[str]:
-        """:return: the column names ``statement`` would produce."""
-
-        cursor = self._run(statement, params)
-        return [description[0] for description in cursor.description]
 
     def scenes(
         self,
@@ -343,31 +368,49 @@ class Catalog:
         return found
 
     def check(self) -> dict:
-        """Verify the published files are readable and internally consistent.
+        """Verify the published files are readable, complete and internally consistent.
 
-        Parquet carries its own footer checksums, so "is the file intact" is
-        answered by opening it. What this adds is the part no format can check:
-        that every scene a child row names exists.
+        It reads every column of every file, because DuckDB opens a file by its footer alone:
+        bytes that do not decode are reported, a changed value that still decodes is not. It also
+        checks that every table holds the rows the manifest records, that every scene a child row
+        names exists, and that the index the data lists bind is there.
         """
 
         problems = []
         counts = {}
         for name in TABLES:
-            if not (self.path / name).is_dir():
+            if name in self._unreadable:
+                problems.append({"table": name, "problem": self._unreadable[name]})
+                continue
+            found = 0  # a build writes no directory for a table without rows
+            if name in self.tables:
+                try:
+                    # The hash of the rows is what makes DuckDB read their columns.
+                    read = self.sql(f"SELECT count(*), bit_xor(hash({name})) FROM {name}")
+                    found = counts[name] = read[0][0]
+                except Exception as failure:
+                    problems.append({"table": name, "problem": str(failure)})
+                    continue
+            recorded = self.manifest["rows"][name]
+            if found != recorded:
+                problem = f"{found} rows, the manifest records {recorded}"
+                problems.append({"table": name, "problem": problem})
+        for child in ("frame", "agent_box", "track", "scene_camera", "route_primitive"):
+            if child not in counts or "scene" not in counts:
                 continue
             try:
-                counts[name] = self.sql(f"SELECT count(*) FROM {name}")[0][0]
+                orphans = self.sql(
+                    f"SELECT count(*) FROM {child} c "
+                    "LEFT JOIN scene s USING (scene_id) WHERE s.scene_id IS NULL"
+                )[0][0]
             except Exception as failure:
-                problems.append({"table": name, "problem": str(failure)})
-        for child in ("frame", "agent_box", "track", "scene_camera", "route_primitive"):
-            if child not in counts:
+                problems.append({"table": child, "problem": str(failure)})
                 continue
-            orphans = self.sql(
-                f"SELECT count(*) FROM {child} c "
-                "LEFT JOIN scene s USING (scene_id) WHERE s.scene_id IS NULL"
-            )[0][0]
             if orphans:
                 problems.append({"table": child, "problem": f"{orphans} rows name no scene"})
+        index = self.manifest.get("dataset_index")
+        if index and not (self.path / index).is_file():
+            problems.append({"table": index, "problem": "the file is missing"})
         return {"path": str(self.path), "rows": counts, "problems": problems}
 
     def counts(self) -> dict[str, int]:

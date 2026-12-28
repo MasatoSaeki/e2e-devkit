@@ -18,7 +18,6 @@ import numpy as np
 import torch
 from t4scene import PlanningOutput, T4Scene
 from t4scene.data.ego import TurnIndicator
-from t4scene.data.timestamps import scene_interval_ns
 from t4scene.protobuf import MapResourceStore
 from torch.nn.utils.rnn import pad_sequence
 
@@ -26,7 +25,7 @@ from e2e_devkit.common.artifact_io import fingerprint
 from e2e_devkit.common.launch import input_record
 from e2e_devkit.common.timestamps import s_to_ns
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
-from e2e_devkit.common.validation import require_mapping
+from e2e_devkit.common.validation import require_float, require_mapping
 from e2e_devkit.data.t4.datalists import AnchorDataList, RangeDataList, list_snapshot
 from e2e_devkit.data.t4.index import RangeIndex
 from e2e_devkit.data.t4.stored import NO_SENSORS, SensorRequest, StoredScene
@@ -139,6 +138,10 @@ class Perturbation:
     observed_speed_lag_s: float = 0.0
     observed_accel_lag_s: float = 0.0
 
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            require_float(value, f"perturbations {name}")
+
 
 def _batches(
     rows: Sequence[EpisodeRow], keys: Mapping[str, str | None], size: int
@@ -156,6 +159,11 @@ def _batches(
         ordered = [row for group in by_map.values() for row in group]
         batches += [ordered[i : i + size] for i in range(0, len(ordered), size)]
     return batches
+
+
+def episode_frames(episode_s: float, interval_ns: int) -> int:
+    """The recorded rows of an episode of ``episode_s`` at one row every ``interval_ns``."""
+    return round(s_to_ns(episode_s) / interval_ns)
 
 
 @dataclass
@@ -224,6 +232,13 @@ class SceneInput:
     def frame_interval_ns(self) -> int:
         """The frame interval of the data list's dataset."""
         return self.dataset.interval_ns
+
+    @property
+    def episode_frames(self) -> int:
+        """The recorded rows an anchor row rolls out: ``episode_s`` on the input's frame grid."""
+        if self.episode_s is None:
+            raise ValueError("an anchor data list requires episode_s")
+        return episode_frames(self.episode_s, self.frame_interval_ns)
 
     @property
     def history_frames(self) -> int:
@@ -345,7 +360,7 @@ class SceneInput:
         if self.mining is None:
             return Batch(jobs, results, config.dt, settings)
         with timer.stage("mine"):
-            mined = self._mined(batch, episodes, results, config, self.mining)
+            mined = self._mined(batch, episodes, results, self.mining)
         if self.mining.label is None:
             return Batch(jobs, results, config.dt, settings, mined, [])
         with timer.stage("repair"):
@@ -372,13 +387,7 @@ class SceneInput:
                 raise ValueError(f"{row.scene}: recording changed after the episode was selected")
             frames = row.end_row - row.start_row
         else:
-            if self.episode_s is None:
-                raise ValueError(f"{row.scene} row {row.start_row}: missing episode end")
-            step_ns = scene_interval_ns(store.times_ns)
-            frames = min(
-                round(s_to_ns(self.episode_s) / step_ns),  # type: ignore[operator]
-                store.rows - row.start_row,
-            )
+            frames = self.episode_frames
         start, stop = row.start_row, row.start_row + frames
         if "annotations" in self.driver.requirements.fields:
             first = store.first_object_observation(start, stop)
@@ -451,7 +460,6 @@ class SceneInput:
         batch: Sequence[EpisodeRow],
         episodes: Sequence[SceneEpisode],
         results: dict[str, torch.Tensor],
-        config: SimulatorConfig,
         mining: MiningRules,
     ) -> list[dict[str, Any]]:
         """The mining record of each route of the batch."""
@@ -466,7 +474,6 @@ class SceneInput:
                 for row, episode in zip(batch, episodes, strict=True)
             ],
             results,
-            config.replan_steps,
             mining,
         )
 

@@ -88,7 +88,7 @@ SQLite uses WAL for writes; tools write through `database.audits.write`. The cat
 ## 4. How the pieces are connected
 
 1. **Build:** find the scenes (directories holding `t4scene/manifest.json`; `--glob` and `--exclude` narrow the walk and are recorded in the manifest) and scan each Scene into published Parquet tables. With `--tags DIR` (repeatable), read every `*.json` under it as a devkit tag set (`e2e_devkit.data.t4.tag_sets`), write its intervals into `tag_interval` / `tag_value`, and link them in `scene_tag` to the frames of each scene of the set's vehicle (`SceneMetadata.vehicle_id`) whose sweep times the interval contains. The build never reads the audit store.
-2. **Open:** create an in-memory DuckDB connection and views over the catalog's Parquet files. Parquet data is scanned as needed rather than copied wholesale into memory.
+2. **Open:** create an in-memory DuckDB connection and views over the catalog's Parquet files. Parquet data is scanned as needed rather than copied wholesale into memory. `catalog sql`, `--where` and the `Catalog` methods run one statement that reads (`SELECT`, also `WITH`, `FROM`, `DESCRIBE`, `SUMMARIZE` and `SHOW`). Anything else is refused: `COPY`, `CREATE`, `INSTALL`, a second statement, `EXPLAIN` (`EXPLAIN ANALYZE` runs the statement it explains) and a `PIVOT` that does not list its values with `IN`.
 3. **Add verdicts:** with `--store`, read `meta_source` and `scene_audit` through `sqlite3`, register them as `meta_source` and `meta_scene_audit`, and the view `verdict` (the newest verdict of each kind on each scene) for `--where` to read. These are snapshots taken at attach time.
 4. **Select:** query scene/frame facts and authored decisions to generate a data list.
 5. **Read:** the window reader uses that selection to load source payloads and assemble T4Scene. It does not decode the entire dataset merely to choose windows.
@@ -102,6 +102,7 @@ A data list is built from a catalog only (`t4e2e datalist --catalog PATH`). `--w
 - **Tags are time intervals, not permanent scene-row references.** They are resolved by time span during a build, onto the scenes of their own vehicle only; `scene_tag` stores that derived mapping, and the tag directories are in the manifest.
 - **Cross-store links are application joins.** SQLite cannot enforce a foreign key into Parquet. Authored records may intentionally refer to scenes absent from the currently queried dataset.
 - **Catalogs record absolute input paths.** Refresh uses the recorded dataset, globs and tag directories from any working directory.
+- **`catalog check` compares each table with the manifest.** It reports a table whose files cannot be opened, or that holds another number of rows than the build recorded.
 - **Prune checks snapshot identity.** It removes only published snapshots whose names and manifests identify them as versions of the given catalog pointer. It preserves the version the pointer currently serves.
 - **Query snapshots are not live subscriptions.** Reattach/reopen as appropriate to see later authored changes. Use explicit catalog versions and selection identities for reproducibility.
 

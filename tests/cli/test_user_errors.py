@@ -258,8 +258,8 @@ def test_a_setting_of_the_wrong_type_is_refused_by_every_evaluator(example) -> N
     [
         ("SELEC 1", "^Parser Error"),
         ("SELECT CAST(if(i = 900000, 'x', '1') AS INT) FROM range(1000000) t(i)", "^[A-Z]"),
-        ("", "the statement is empty"),
-        ("-- a comment", "the statement is empty"),
+        ("", "a catalog runs only one statement"),
+        ("-- a comment", "a catalog runs only one statement"),
     ],
 )
 @pytest.mark.parametrize("run", ["sql", "rows"])

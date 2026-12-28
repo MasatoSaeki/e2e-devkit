@@ -24,6 +24,7 @@ from e2e_devkit.evaluation.evaluators.behavior.metrics import (
     evaluate_arrival,
     evaluate_departure,
     evaluate_object_avoidance,
+    observed_limits,
 )
 from e2e_devkit.evaluation.evaluators.trajectory.prediction_error import PredictionErrorEvaluator
 from e2e_devkit.evaluation.open_loop.results import (
@@ -155,6 +156,23 @@ def prediction_of(seconds, speed=1.0):
     return ego_plan(
         plan_of(np.column_stack((np.arange(1, count + 1) * 0.1 * speed, np.zeros((count, 2)))))
     )
+
+
+@pytest.mark.parametrize("span_s, judged_s", [(0.35, 0.4), (3.15, 3.2), (3.25, 3.2)])
+def test_a_span_half_way_between_steps_is_rounded_one_way(span_s, judged_s):
+    """The steps the prediction must cover are the steps the metric judges: the nearest, half to
+    even, although 3.15 / 0.1 is below 31.5 in floating point.
+    """
+    evaluator = DepartureEvaluator()
+    plan = prediction_of(judged_s)
+    result = evaluator.evaluate(
+        EvaluatorInput(planning_scene=scene(), planner_output=plan, span_s=span_s)
+    )
+    details = result.diagnostics["departure"]["details"]["departure"]
+    assert details["horizon_s"] == pytest.approx(judged_s)
+    assert evaluator.case_steps(span_s, 100_000_000) * 0.1 == pytest.approx(judged_s)
+    (limit,) = observed_limits(torch.tensor([span_s], dtype=torch.float64), None, 1, 0.1)
+    assert limit == pytest.approx(judged_s)
 
 
 def test_a_case_span_cuts_the_recorded_future_as_the_tensor_metric_does():
@@ -2207,7 +2225,14 @@ def test_caller_policy_selects_evaluators_names_and_groups(tmp_path, monkeypatch
 
 
 def span_policy_run(
-    tmp_path, monkeypatch, span_policy, case_policy=None, count=1, recording="none"
+    tmp_path,
+    monkeypatch,
+    span_policy,
+    case_policy=None,
+    count=1,
+    recording="none",
+    with_metadata=False,
+    tag_groups=(),
 ):
     """Run `count` copies of one Scene through the Scene job with `span_policy` (and `case_policy`)."""
     from e2e_devkit.evaluation.open_loop import job
@@ -2225,6 +2250,9 @@ def span_policy_run(
         def close(self):
             pass
 
+    if with_metadata:
+        Source.sample_metadata = lambda self, index: items[index].scene_metadata
+
     def build(spec, **kwargs):
         if spec.get("factory") == "project:span":
             return span_policy
@@ -2238,6 +2266,7 @@ def span_policy_run(
         driver={},
         span_policy={"factory": "project:span"},
         case_policy=None if case_policy is None else {"factory": "project:case"},
+        tag_groups=tag_groups,
         recording=recording,
         output=str(tmp_path),
         evaluators={"departure": {"type": "departure"}},
@@ -2278,6 +2307,31 @@ def test_a_span_policy_value_that_is_not_a_positive_number_is_that_case_s_error(
         count=2,
     )
     assert report["errors"] == 1 and report["completed"] == 2
+
+
+@pytest.mark.parametrize("with_metadata", [False, True])
+def test_a_case_policy_that_raises_is_that_case_s_error(tmp_path, monkeypatch, with_metadata):
+    """A sample that the case policy cannot classify fails alone and still counts in its groups."""
+    from e2e_devkit.evaluation.open_loop.policy import CaseOptions
+
+    def choose(sample):
+        if sample.scene_id == "sample-0":
+            raise KeyError("test_kind")
+        return CaseOptions()
+
+    report, records = span_policy_run(
+        tmp_path,
+        monkeypatch,
+        lambda sample, stamp: None,
+        case_policy=choose,
+        count=2,
+        with_metadata=with_metadata,
+        tag_groups=("weather",),
+    )
+    assert report["errors"] == 1 and report["completed"] == 2
+    assert "test_kind" in records["sample-0"]["errors"]["source"]
+    assert "departure" in records["sample-1"]["evaluators"]
+    assert report["group_counts"]["weather:none"]["errors"] == 1
 
 
 def test_the_configuration_fingerprint_ignores_rank_topology_only():

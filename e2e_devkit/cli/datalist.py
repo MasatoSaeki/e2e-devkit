@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
-from e2e_devkit.cli.options import CliError, add_workers_option, output_path
+from e2e_devkit.cli.options import CliError, add_workers_option, at_least, output_path
 from e2e_devkit.common.artifact_io import write_text_atomic
 from e2e_devkit.common.errors import refusing
 from e2e_devkit.common.provenance import build_provenance, format_provenance, refuse_dirty_tree
@@ -129,13 +129,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--center-stride",
-        type=int,
+        type=at_least(1),
         default=DEFAULT_CENTER_STRIDE,
         help="Scene rows between consecutive centres (default: %(default)s = 0.5 s)",
     )
     parser.add_argument(
         "--center-pair-period",
-        type=int,
+        type=at_least(2),
         default=None,
         help="keep the first two of every N accepted centres instead of all of "
         "them. Extended comfort needs one predecessor a planning cycle earlier, "
@@ -186,16 +186,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "row's, which the official PDM scorer needs). Under current and future, "
         "scenes without annotations are skipped (default: %(default)s)",
     )
-    parser.add_argument("--max-scenes", type=int, default=None, help="stop after N scenes")
+    parser.add_argument("--max-scenes", type=at_least(1), default=None, help="stop after N scenes")
     parser.add_argument(
-        "--limit-per-scene", type=int, default=None, help="keep at most N rows per scene"
+        "--limit-per-scene", type=at_least(1), default=None, help="keep at most N rows per scene"
     )
     # On by default, for the same reason the build log is: the windows it drops
     # are ones no vehicle drove, and a list that silently contains them teaches
     # a teleport. 0 turns the gate off for a build that wants the raw corpus.
     parser.add_argument(
         "--max-ego-accel",
-        type=float,
+        type=at_least(0, float),
         default=DEFAULT_MAX_EGO_ACCEL,
         metavar="M_PER_S2",
         help=(
@@ -331,16 +331,23 @@ def _build_log(path: Path, record: Dict[str, Any]) -> Iterator[None]:
     # holding a header and nothing else.  An empty log is worse than no log --
     # it looks like a build that found nothing to say.  Raising the level here
     # is scoped to the devkit and restored on the way out, so a caller's own
-    # logging configuration survives the build unchanged.
+    # logging configuration survives the build unchanged.  What is printed keeps
+    # the level that was asked for (``-q``, ``-v``): the root's handlers drop
+    # what the package only passes on for the sidecar.
     package = logging.getLogger("e2e_devkit")
-    previous = package.level
-    package.setLevel(min(previous, logging.INFO) if previous else logging.INFO)
+    previous, asked = package.level, package.getEffectiveLevel()
+    printing = [(printer, printer.level) for printer in logging.getLogger().handlers]
+    package.setLevel(min(asked, logging.INFO))
+    for printer, level in printing:
+        printer.setLevel(max(level, asked))
     package.addHandler(handler)
     try:
         yield
     finally:
         package.removeHandler(handler)
         package.setLevel(previous)
+        for printer, level in printing:
+            printer.setLevel(level)
         handler.close()
 
 

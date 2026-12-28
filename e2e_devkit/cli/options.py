@@ -10,8 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
@@ -44,6 +45,20 @@ def output_path(text: str) -> Path:
     if not text.strip():
         raise argparse.ArgumentTypeError("must name a path, not be empty")
     return Path(text)
+
+
+def at_least(minimum: int, kind: type[int] | type[float] = int) -> Callable[[str], float]:
+    """The type of an option that takes a finite number of `kind`, `minimum` or more; the parser refuses anything else."""
+
+    def number(text: str) -> float:
+        value = kind(text)
+        if not minimum <= value < math.inf:
+            finite = " and finite" if kind is float else ""
+            raise argparse.ArgumentTypeError(f"must be at least {minimum}{finite}, not {text}")
+        return value
+
+    number.__name__ = kind.__name__  # argparse names it: "invalid int value"
+    return number
 
 
 def add_device_option(parser: argparse.ArgumentParser, default: Optional[str] = "auto") -> None:
@@ -101,9 +116,9 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     add_rank_options(parser)
     parser.add_argument(
         "--launch-ranks",
-        type=int,
+        type=at_least(1),
         default=None,
-        help="launch this many ranks, one per visible GPU, and merge them into --output-dir",
+        help="launch this many ranks, one per visible GPU unless they run on the CPU, and merge them into --output-dir",
     )
 
 
@@ -111,7 +126,9 @@ def add_workers_option(parser: argparse.ArgumentParser) -> None:
     """Add `--workers`, the number of worker processes (default: the usable CPUs)."""
     from e2e_devkit.common.parallel import usable_cpus
 
-    parser.add_argument("--workers", type=int, default=usable_cpus(), help="default: usable CPUs")
+    parser.add_argument(
+        "--workers", type=at_least(1), default=usable_cpus(), help="default: usable CPUs"
+    )
 
 
 def parse_named_paths(specs: Sequence[str], option: str) -> Dict[str, Path]:
@@ -131,10 +148,11 @@ def launch_ranks(args: argparse.Namespace, output_dir: Path, merge: Any) -> int:
     Each rank gets the arguments the command was given (`args.argv`, as `main` records them)
     without `--launch-ranks`, plus the `-v`/`-q` flags (`args.log_flags`). Rank r sees only the
     r-th entry of `CUDA_VISIBLE_DEVICES` (or of the visible GPUs), so a GPU listed k times runs
-    k ranks. With no GPU visible the ranks run on the CPU. Rank logs and the launch status are
-    under `output_dir/orchestration`.
+    k ranks. With `--device cpu` or no GPU visible the ranks run on the CPU, and there may be any
+    number of them. Rank logs and the launch status are under `output_dir/orchestration`.
     """
     import os
+    from itertools import takewhile
 
     import torch
 
@@ -146,12 +164,14 @@ def launch_ranks(args: argparse.Namespace, output_dir: Path, merge: Any) -> int:
     given.add_argument("--world-size")
     if any(v is not None for v in vars(given.parse_known_args(args.argv)[0]).values()):
         fail("--launch-ranks gives every rank its own --rank and --world-size; do not pass them")
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    devices = [d.strip() for d in visible.split(",") if d.strip()] if visible else []
-    devices = devices or [str(index) for index in range(torch.cuda.device_count())]
+    devices: list[str] = []
+    if not args.device.startswith("cpu"):
+        visible = map(str.strip, os.environ.get("CUDA_VISIBLE_DEVICES", "").split(","))
+        # CUDA reads the list up to its first negative number, so -1 hides every GPU.
+        devices = list(takewhile(lambda d: not d.startswith("-"), filter(None, visible)))
+        devices = devices or [str(index) for index in range(torch.cuda.device_count())]
     if devices and len(devices) < ranks:
         fail(f"--launch-ranks {ranks} needs {ranks} GPUs, {len(devices)} visible")
-    # Without a GPU the ranks run on the CPU, as "auto" does.
     launcher = LocalDistributedLauncher(output_dir, world_size=ranks, devices=devices or None)
     result = launcher.run(
         launch_command(
