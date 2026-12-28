@@ -63,7 +63,9 @@ What users of the devkit will notice in each release, newest first.
   frames. Recordings at 10 Hz are judged as before; at other rates the counts of strong brakes, near
   misses, road-border hits and red-light violations, the harsh and gentle values of `gt_speed` and
   the traces' `gt_accel_mps2` and `gt_accel_diff_mps2` can change. With frames stored 33,333,333 ns
-  apart (30 Hz), a turn-indicator interval counts from 9 frames instead of 10.
+  apart (30 Hz), a turn-indicator interval counts from 9 frames instead of 10. In Python,
+  `event_onsets`, `clearance_block`, `road_border_block`, `red_light_block`, `strong_brake_steps` and
+  `strong_brake_block` need `dt`, the seconds between ticks, and `CLEAR_S` replaces `CLEAR_TICKS`.
 - `evaluate-closed-loop` refuses a config whose pass check is not `true` or `false` (the text
   `"false"` counted as `true`), whose `simulator.episode_s` is not positive, whose
   `simulator.goal_reach_m` or `mining.moving_mps` is negative, or whose `perturbations` are not
@@ -159,10 +161,13 @@ What users of the devkit will notice in each release, newest first.
   rollout traces for what was not measured, and a run with no finished rollout has `null` for its
   pass rate and means instead of 0 and `Infinity`. Code that reads these files must handle `null`.
 - `training.plan_score.group_metrics` refuses a metric name that two evaluators report, and a
-  value that is not finite. It used to keep only the last evaluator's value, and to pass NaN on.
-- `object_avoidance` now scores on its `device`, the GPU when there is one, instead of always on the
-  CPU. `object_avoidance`, `stop_overshoot` and `arrival` score all Scenes of a batch in one call.
-  Scores do not change.
+  value that is not finite. It used to keep only the last evaluator's value, and to pass NaN on. All
+  behavior evaluators report `success_rate_percent`: pass them one at a time, as
+  `group_metrics({name: group[name]})`.
+- `object_avoidance` and `lane_change` now score on their `device`, the GPU when there is one, instead
+  of always on the CPU. `object_avoidance`, `stop_overshoot`, `arrival` and `lane_change` score all
+  Scenes of a batch in one call. This does not change scores. `lane_change` can be slower with
+  `device: cpu`.
 - A copy of a dataset (`cp -r`, a sync, a download) now has the same identity as the original: file
   modification times are no longer part of it. Identities that earlier versions recorded no longer
   match, so a recorded evaluation made before refuses its reference source, and results judged before
@@ -202,7 +207,9 @@ What users of the devkit will notice in each release, newest first.
 - A mistake in what you give a command (a config or data list that is missing, empty or broken, an
   unknown key or option, a value of the wrong type, a driver or checkpoint that does not exist, a SQL
   error) ends it with one line on stderr and exit code 2 instead of a traceback. `-v` also prints the
-  traceback. An error inside your own driver or in the devkit still shows one. In Python, these
+  traceback. With `--launch-ranks`, a mistake that only a rank finds, such as a data list that does
+  not exist, is in the logs of the ranks (`orchestration/rank-<rank>.log`), and the exit code is 1.
+  An error inside your own driver or in the devkit still shows a traceback. In Python, these
   refusals are `DevkitError`, a `ValueError`: a missing data list or config no longer raises
   `FileNotFoundError`, and an unknown evaluator option no longer raises `TypeError`.
 - `evaluate-closed-loop` checks the values of `executor.params` for `placed` and `pure_pursuit` before
@@ -222,6 +229,8 @@ What users of the devkit will notice in each release, newest first.
 - A large anchor data list loads almost 3 times faster: its runs are checked and expanded as one
   array instead of one at a time. Iterating over its rows no longer builds lists of every row before
   the first one.
+- `proposal_score` is about twice as fast, on the CPU and on the GPU. On the GPU it needs more memory:
+  750 MiB at its peak instead of 66 MiB, for 128 cases of the public recording.
 - `--action merge` and `results.case_records` refuse the records of a `cases.jsonl` that another
   devkit wrote in another format version. The version was written and never read.
 - A merge of open-loop ranks that ran with other settings names the ranks and the settings, for
@@ -238,6 +247,9 @@ What users of the devkit will notice in each release, newest first.
   stop loses its last, partial step, so its braking over 0.5 s reads up to a fifth stronger.
 - `MapQueries.red_light_crossings` no longer takes `signal_caches`: it shares the signals of the
   segments of one call itself. Pass the segments of one plan in one call.
+- `evaluate_stop_line`, `evaluate_stop_overshoot`, `route_chain` and `stop_line_positions` no longer
+  take `zero_is_padding`, which was `True` by default: a point at the origin is a point, not padding.
+  The evaluators always read it so.
 - `T4NavSimScorer` refuses a plan with a NaN or infinite pose within the horizon. Such a plan got 1.0
   in most metrics.
 - `resample_plan` and the evaluators read a plan only up to the end of their grid. A NaN in the next
