@@ -4,8 +4,6 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
-- The constant-velocity baseline fails on a Scene whose ego velocity at the anchor is unknown. It
-  used to plan a standstill there.
 - `evaluate-scene-open-loop` exits with code 1 when a case failed, as `evaluate` and
   `evaluate-closed-loop` do, and logs which evaluators lost cases. It used to exit 0 without a
   message. The report is written as before, and has a new `evaluator_counts`: how many cases each
