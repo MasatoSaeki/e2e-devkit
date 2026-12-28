@@ -39,7 +39,8 @@ plans = driver.drive_batch(scenes)
 
 [`constant_velocity_driver`](../e2e_devkit/drivers/constant_velocity.py) is a `Planner` with
 its adapter, built from a factory spec like any other Driver. It is the floor a score is read
-against: it extrapolates the anchor's ego velocity and uses no map and no sensors.
+against: it extrapolates the anchor's ego velocity and uses no map and no sensors. A Scene whose
+ego velocity at the anchor is unknown fails, instead of getting a plan that stands still.
 
 ```yaml
 driver:
@@ -134,7 +135,7 @@ Output of a run: `segments.jsonl` (one judged row per rollout: collision, road-b
 route blocks, a `contact` block with the at-fault contacts and PDM's time-to-collision verdict, and a `comfort` block with top
 speed, acceleration, yaw rate and stuck), `tdigests.jsonl`, `summary.json`, `failures.csv`, one trace per rollout under `rollouts/driver/`, and
 `run.json` (see [Closed-loop results](#closed-loop-results)). `--launch-ranks N` runs one rank per visible
-GPU and merges them; `--rank` and `--world-size` (or `RANK` and `WORLD_SIZE`) split a run by hand. The pass checks are set by the config's `pass_conditions`
+GPU, or N ranks on the CPU with `--device cpu`, and merges them; `--rank` and `--world-size` (or `RANK` and `WORLD_SIZE`) split a run by hand. The pass checks are set by the config's `pass_conditions`
 (without it, the packaged per-group table [`pass_conditions.yaml`](../e2e_devkit/evaluation/closed_loop/pass_conditions.yaml); a group it does not list is judged on at-fault collision, road border, red light, strong brake, goal reach and snap; a Scene's red lights are judged on the map's stop lines with the served frame's signals).
 Agents are the Scene's box and cylinder annotations; polygons are not agents. Reactive traffic is not simulated.
 
@@ -218,7 +219,7 @@ the observation can use it only at its recorded ego pose.
   Every record of `mined.jsonl` has `route`, `scene`, `start_row` (the row the data list asked for),
   `model_start_row` (the row frame 0 is served from: later than `start_row` when the driver needs
   tracked objects and the recording has none yet), `driven_m` (the distance driven up to the offence,
-  or over the whole episode without one) and `outcome`:
+  or over the whole episode without one, without the jumps of a teleport) and `outcome`:
 
   | `outcome` | Meaning | Further fields |
   | --- | --- | --- |
@@ -291,10 +292,13 @@ the observation can use it only at its recorded ego pose.
   The offence rules are `moving_mps` and `border_margin_m` above; the counting is `mining.mpd`.
 - `--launch-ranks N` runs N ranks, rank r on the r-th entry of `CUDA_VISIBLE_DEVICES` alone (a GPU
   listed k times runs k ranks), each writing under `<output-dir>/rank-<r>`, and merges them into
-  `<output-dir>/merged`; rank logs and status are under `<output-dir>/orchestration`. A launcher gives each rank
+  `<output-dir>/merged`; rank logs and status are under `<output-dir>/orchestration`. Stopping the command
+  (Ctrl-C, SIGTERM) stops its ranks too, within about 10 s, and `orchestration/run.json` names the signal in
+  `stopped_by`. SIGKILL, to the command or its process group, leaves the ranks running.
+  A launcher gives each rank
   `RANK`, `WORLD_SIZE` and `LOCAL_RANK`, which `--rank` and `--world-size` default from, so a rank can also be
   started by any other launcher, or by hand with those options. The rows are split into contiguous shares of
-  the list order.
+  the list order. With `--device cpu`, or without a GPU, the ranks run on the CPU and N may be any number.
 - `--timing` adds up the wall time of each rollout stage (scoring and the route traces), synchronising the GPU
   around each stage, prints the table and writes it to `<output-dir>/timing_<rank>.json`.
 
@@ -321,6 +325,10 @@ Per run directory:
 | `run.json`, `rank_<rank>.json` | The run's scope and each rank's record. |
 | `rollouts/driver/<route>_0_<frames>.rollout.jsonl` | The per-tick trace. |
 
+A single-process run that could not write this report keeps its rank files (`segments_0.jsonl` and the
+others). `e2e_devkit.evaluation.closed_loop.job.merge_ranks([run], run)`, with the run directory as a
+`Path`, writes the report from them without a new rollout.
+
 The summaries pool the rollouts of both perception
 modes; split them by the rows' `perception_mode`, as the `reproducer` block (repeats, snaps) means
 different things in each mode.
@@ -329,7 +337,10 @@ different things in each mode.
 
 Each row starts on its first recorded frame and ends at its goal (within `goal_reach_m` of the last
 replayed frame), after diverging (more than 50 m from the recorded path for 30 ticks), or after three
-times the recording's duration. The tick is the Scene's frame interval; the Driver is asked for a plan every tick unless
+times the recording's duration. An ego that starts within reach of its goal, such as one that waits at
+a light for the whole row, ends there only once the last recorded frame is served; if it drives off
+instead, it runs on until it diverges or reaches the step limit.
+The tick is the Scene's frame interval; the Driver is asked for a plan every tick unless
 `simulator.replan_steps` says otherwise, and the ego follows its plan through its executor.
 A stalled ego is unstuck, first by widening the frame search, then by teleporting it to the recording.
 Recorded agents are replayed from the recorded frame nearest the ego. This is the `reproducer`
@@ -420,7 +431,7 @@ The Scene rollouts implement the mode with these limits:
   traffic lights frozen; the `reproducer` block counts those ticks as repeated frames.
 - Recorded agents do not react to the ego.
 
-Events start on a flagged tick after at least three clear ticks. An object collision is a negative
+Events start on a flagged tick after clear ticks that last at least 0.3 s. An object collision is a negative
 signed clearance between the ego box and an agent box. A road-border hit is a distance between the
 ego box and a road border or curbstone of the map (`geometry.boxes.box_border_distance`) of zero or
 less, where they touch or cross (negative by how deep the border reaches into the box), whether or
@@ -428,8 +439,8 @@ not the ego is in a lane; the 0.5 m near-miss count is a
 diagnostic. A red-light violation is the ego's front
 passing more than 0.5 m over a stop line at a point within 2 m of the centreline of a route lane that is red in both of its latest two recorded light states, which flags the one tick of the crossing; crossing within 2 m of the ego's previous
 violation again, e.g. rocking over the line, does not count. A
-strong brake is a tick whose executed acceleration, averaged over it and the next four ticks
-(0.5 s), is at or below -2.5 m/s²; its steps count every such tick.
+strong brake is a tick whose executed acceleration, averaged over the 0.5 s that start with it, is at
+or below -2.5 m/s²; its steps count every such tick. Both times are rounded up to whole ticks.
 
 `route_completion` is the furthest arc length along the recorded path that the ego's pose projects
 to, on its nearest recorded segment, over the path's length. A route that reaches its goal ends

@@ -94,6 +94,16 @@ def whole_steps(duration_ns: int, step_ns: int) -> int | None:
     return steps if steps >= 1 and abs(duration_ns - steps * step_ns) <= GRID_TOLERANCE_NS else None
 
 
+def covering_steps(duration_ns: int, step_ns: int) -> int:
+    """The fewest `step_ns` steps that last at least `duration_ns`, at least one.
+
+    Steps that fall short of it by at most `GRID_TOLERANCE_NS` last long enough.
+    """
+    if step_ns <= 0:
+        raise ValueError(f"a step must be longer than zero, got {step_ns} ns")
+    return max(-(-(duration_ns - GRID_TOLERANCE_NS) // step_ns), 1)
+
+
 def grid_steps(duration_ns: int, step_ns: int, name: str = "duration") -> int:
     """`whole_steps`, raising ValueError for a duration that is not a whole number of steps."""
     steps = whole_steps(duration_ns, step_ns)

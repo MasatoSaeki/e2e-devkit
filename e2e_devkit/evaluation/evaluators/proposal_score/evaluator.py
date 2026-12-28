@@ -7,7 +7,7 @@ consecutive-plan state to those formulas.
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 from t4scene import PlanningOutput, T4Scene
@@ -22,7 +22,6 @@ from e2e_devkit.evaluation.base.episode_evaluator import (
     PlanningRecordRequirements,
 )
 from e2e_devkit.evaluation.base.evaluator import EvaluatorResult, PlannerOutputRequirements
-from e2e_devkit.evaluation.contacts.collisions import ttc_projection_steps
 from e2e_devkit.evaluation.evaluators.proposal_score.constants import (
     SCORING_POLYGON_POLICY,
 )
@@ -79,7 +78,7 @@ class ProposalScoreEvaluator(EpisodeEvaluator):
     #: Ego progress is measured against the recorded future, and the human filter scores it.
     reference = True
 
-    def __init__(self, config: T4NavSimScorerConfig | None = None, /, **settings) -> None:
+    def __init__(self, config: T4NavSimScorerConfig | None = None, /, **settings: Any) -> None:
         """The scorer's settings, as a ``T4NavSimScorerConfig`` or as its keywords."""
         if config is not None and settings:
             raise TypeError("give a config or its settings, not both")
@@ -102,7 +101,7 @@ class ProposalScoreEvaluator(EpisodeEvaluator):
             fields.add("traffic_lights")
         future = self.config.num_steps
         if "time_to_collision_within_bound" in required:
-            future += ttc_projection_steps(self.config.interval_s)[-1]
+            future += self.config.ttc_lookahead_steps
         return EpisodeEvaluatorRequirements(
             planning_records=PlanningRecordRequirements(
                 previous_interval_ns=s_to_ns(self.config.observation_interval_s),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -117,10 +118,10 @@ def _evaluation_runner(config: SceneOpenLoopConfig) -> EvaluationRunner:
 
 
 def _refuse_recorded_output(config: SceneOpenLoopConfig, root: Path) -> None:
-    """Refuse an output directory whose recording this run would orphan."""
-    if (config.recording == "none" or (root / "report.json").exists()) and any(
-        root.glob("rank-*/recording")
-    ):
+    """Refuse an output directory whose recording this run would orphan or mix with its own."""
+    # The other ranks of a recorded run write beside this one until their report is merged.
+    replaces_run = config.recording == "none" or (root / "report.json").exists()
+    if any(root.glob(f"rank-{'*' if replaces_run else config.rank}/recording")):
         raise FileExistsError(f"{root} contains a recording. Choose a fresh output directory.")
 
 
@@ -222,12 +223,12 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
     root = Path(config.output)
     destination = root / f"rank-{config.rank}"
     _refuse_recorded_output(config, root)
-    recording = (
-        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
-    )
     writer = ResultWriter(destination)
     _remove_stale_outputs(destination, root)
     writer.reset()
+    recording = (
+        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
+    )
     driver: Driver | None = None
     inference_identity: dict[str, Any] | None = None
     records: list[tuple[EvaluationResult, dict[str, Any]]] = []
@@ -383,6 +384,11 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         summary = _rank_summary(config, records, evaluation, expected, inference_identity)
         _write_rank_files(config, destination, summary, source.input)
         return summary
+    except BaseException:
+        # Without a recorded case it holds at most the maps of one that failed.
+        if recording is not None and not any(recording.root.glob("cases/*")):
+            shutil.rmtree(recording.root, ignore_errors=True)
+        raise
     finally:
         if isinstance(driver, Closes):
             driver.close()  # type: ignore[unreachable]

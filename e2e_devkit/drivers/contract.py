@@ -550,13 +550,18 @@ class SessionDriver(ModelDriver):
         finally:
             # Cleanup is part of batch success: attempt every temporary session.
             cleanup_error = None
-            for session in throwaway:
-                try:
-                    self.on_session_end(session)
-                except Exception as error:
-                    if cleanup_error is None:
-                        cleanup_error = error
-            if cleanup_error is not None:
-                if batch_error is not None:
-                    raise batch_error from cleanup_error
-                raise cleanup_error
+            try:
+                for session in throwaway:
+                    try:
+                        self.on_session_end(session)
+                    except Exception as error:
+                        if cleanup_error is None:
+                            cleanup_error = error
+                if cleanup_error is not None:
+                    if batch_error is not None:
+                        raise batch_error from cleanup_error
+                    raise cleanup_error
+            finally:
+                # An error's traceback holds this frame. If the frame held the error too, the
+                # failed batch would stay in memory until the garbage collector runs.
+                batch_error = cleanup_error = None
