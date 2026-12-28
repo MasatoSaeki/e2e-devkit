@@ -23,6 +23,7 @@ from e2e_devkit.common.provenance import devkit_stamp
 from e2e_devkit.common.timestamps import (
     GRID_TOLERANCE_NS,
     NOMINAL_INTERVAL_NS,
+    covering_steps,
     grid_steps,
     interval_to_ns,
     ns_to_s,
@@ -197,6 +198,14 @@ def test_interval_to_ns_refuses_a_fraction_of_a_nanosecond():
     assert interval_to_ns(0.1) == NOMINAL_INTERVAL_NS
     with pytest.raises(ValueError, match="whole number of nanoseconds"):
         interval_to_ns(1 / 3)
+
+
+@pytest.mark.parametrize("step_ns", [33_333_333, 33_333_334])
+def test_covering_steps_rounds_up_and_forgives_a_rounded_frame_interval(step_ns):
+    assert covering_steps(s_to_ns(0.3), step_ns) == 9
+    assert covering_steps(s_to_ns(0.31), step_ns) == 10
+    with pytest.raises(ValueError, match="longer than zero"):
+        covering_steps(s_to_ns(0.3), -step_ns)
 
 
 def test_grid_steps_counts_whole_steps_within_one_tolerance():
