@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import json
-import os
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -429,6 +428,78 @@ def _rank_config(listing):
     }
 
 
+def test_a_stopped_rank_keeps_its_finished_batches_but_does_not_merge(tmp_path, monkeypatch):
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop import job
+    from tests.fixtures.closed_loop import closed_loop_listing
+
+    listing, run = tmp_path / "list.json", tmp_path / "run"
+    closed_loop_listing(tmp_path, 5).write(listing)
+    config = _rank_config(listing)
+    config["input"]["batch_size"] = 2
+    config["mining"] = {"credit_gap_ticks": 1, "credit_width_ticks": 1}
+    source, rules = job.build_job(config, "cpu")
+    job.run_rank(source, rules, run, 0, 1)
+    names = ("segments_0.jsonl", "tdigests_0.jsonl", "mined_0.jsonl")
+    complete = [(run / name).read_text().splitlines() for name in names]
+
+    # The second run in the directory stops after two of its three batches.
+    batches = source.batches
+
+    def stopped(rank, world_size, failures, timer):
+        failures.append(("a-failed-route", "no plan"))
+        yield from itertools.islice(batches(rank, world_size, failures, timer), 2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(source, "batches", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        job.run_rank(source, rules, run, 0, 1)
+    assert [len(lines) for lines in complete] == [5, 5, 5]
+    assert [(run / name).read_text().splitlines() for name in names] == [
+        lines[:4] for lines in complete
+    ]
+    assert (run / "failures_0.csv").read_text().split() == [
+        "route,error",
+        "a-failed-route,no",
+        "plan",
+    ]
+    with pytest.raises(FileNotFoundError, match="rank_0.json"):
+        job.merge_ranks([run], run)
+
+
+def test_merged_rows_follow_the_list_whatever_the_batches(tmp_path):
+    """Batches group the rows by map; the report keeps the order of the data list."""
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop.job import build_job, merge_ranks, run_rank
+    from tests.fixtures.datalist import identified
+    from tests.fixtures.scene import window_manifest
+
+    root, listing = tmp_path / "root", tmp_path / "list.json"
+    scenes = [
+        make_scene(root, name=f"scene-{i:03d}").relative_to(root).as_posix() for i in range(2)
+    ]
+    rows = [(scene, frame) for frame in (31, 32) for scene in scenes]
+    identified(root, rows, manifest=window_manifest(2, 1)).write(listing)
+    mining = {"credit_gap_ticks": 1, "credit_width_ticks": 1}
+    source, rules = build_job(_rank_config(listing) | {"mining": mining}, "cpu")
+    run_rank(source, rules, tmp_path / "rank0", 0, 1)
+    records = tmp_path / "rank0/mined_0.jsonl"
+    whole = records.read_text()
+    records.write_text("".join(whole.splitlines(keepends=True)[1:]))
+    with pytest.raises(ValueError, match="mining records do not match its segment rows"):
+        merge_ranks([tmp_path / "rank0"], tmp_path / "merged")
+    records.write_text(whole)
+    merge_ranks([tmp_path / "rank0"], tmp_path / "merged")
+
+    def routes(path):
+        return [json.loads(line)["route"] for line in path.read_text().splitlines()]
+
+    listed = [route for _, route in source.assigned(0, 1)]
+    assert routes(tmp_path / "rank0/segments_0.jsonl") == [listed[i] for i in (0, 2, 1, 3)]
+    for name in ("segments.jsonl", "tdigests.jsonl", "mined.jsonl"):
+        assert routes(tmp_path / "merged" / name) == listed
+
+
 def test_ranks_that_sharded_different_lists_do_not_merge(tmp_path):
     """A rank rerun after its list was regenerated at the same path shards other content: the path
     is the same run, the input is not.
@@ -525,10 +596,16 @@ def test_a_rank_starts_when_another_ranks_recording_is_missing(tmp_path):
     from tests.fixtures.scene import window_manifest
 
     scene = closed_loop_listing(tmp_path, 1).rows[0][0]
-    listing = tmp_path / "list.json"
-    identified(
-        tmp_path / "root", [(scene, 31), ("missing/recording", 3)], manifest=window_manifest(2, 1)
-    ).write(listing)
+    root, listing = tmp_path / "root", tmp_path / "list.json"
+    missing = make_scene(root, name="missing")
+    data_list = identified(
+        root,
+        [(scene, 31), (missing.relative_to(root).as_posix(), 31)],
+        manifest=window_manifest(2, 1),
+    )
+    assert "first_frame" not in data_list.dataset[data_list.rows[1][0]]
+    data_list.write(listing)
+    (missing / "t4scene/scene.pb").unlink()
     source, rules = build_job(_rank_config(listing), "cpu")
     run_rank(source, rules, tmp_path / "rank0", 0, 2)
     assert (tmp_path / "rank0/rank_0.json").exists()
@@ -924,6 +1001,33 @@ def test_anchor_list_requires_a_fixed_episode_duration(tmp_path):
         build_job({"input": {"data_list": str(path)}, "driver": {"factory": "unused"}}, "cpu")
 
 
+def test_an_episode_longer_than_the_recording_left_after_a_row_is_refused(tmp_path):
+    """The list's last row has three recorded frames left: 0.3 s fits, and both rows roll out whole.
+    A longer episode is refused before the driver is built, with the seconds asked for and left.
+    """
+    from e2e_devkit.common.errors import DevkitError
+    from e2e_devkit.evaluation.closed_loop.job import build_job
+    from tests.fixtures.datalist import identified
+    from tests.fixtures.scene import N_FRAMES, window_manifest
+
+    scene = make_scene(tmp_path).relative_to(tmp_path).as_posix()
+    path = tmp_path / "anchors.json"
+    identified(tmp_path, [(scene, 31), (scene, N_FRAMES - 3)], window_manifest(2, 1)).write(path)
+
+    def source(episode_s):
+        config = _rank_config(path)
+        config["simulator"]["episode_s"] = episode_s
+        return build_job(config, "cpu")[0]
+
+    whole = source(0.3)
+    batch = whole._roll_out(whole.rows(0, 1), MapResourceStore(max_maps=1), NO_TIMING, {})
+    assert batch.results["frame_counts"].tolist() == [3, 3]
+    config = _rank_config(path) | {"driver": {"factory": "no_such_package:driver"}}
+    config["simulator"]["episode_s"] = 0.4
+    with pytest.raises(DevkitError, match="episode_s is 0.4 s, but 1 of 2 rows .* shortest 0.3 s"):
+        build_job(config, "cpu")
+
+
 def test_route_specific_ends_reject_rebuilt_recordings(tmp_path):
     from e2e_devkit.data.t4.datalists import RangeDataList
     from e2e_devkit.data.t4.references import RangeRef
@@ -997,22 +1101,16 @@ def test_a_session_driver_has_one_session_per_episode_closed_with_the_run(tmp_pa
 
 
 @pytest.mark.data
-def test_a_real_t4_scene_with_wide_cameras_is_rolled_out():
-    """Acceptance test for a mounted T4 scene; skipped without dataset paths."""
-    value = os.environ.get("T4E2E_REAL_SCENE")
-    if not value:
-        pytest.skip(
-            "set T4E2E_REAL_SCENE to a mounted T4 scene directory with JPEG-backed wide cameras"
-        )
-    scene_dir = Path(value).resolve()
-    root = Path(os.environ.get("T4E2E_REAL_ROOT", scene_dir.parents[3])).resolve()
+def test_a_real_t4_scene_with_wide_cameras_is_rolled_out(t4_scene_dir, t4_root):
+    """Acceptance test on a recording under ``T4E2E_TEST_ROOT``."""
     from e2e_devkit.data.t4.sensors.rigs import readable_camera_names
     from e2e_devkit.data.t4.stored import SensorRequest
 
-    names = readable_camera_names(scene_dir)
-    assert names, "the smoke test requires a JPEG-backed camera"
+    names = readable_camera_names(t4_scene_dir)
+    if not names:
+        pytest.skip(f"{t4_scene_dir} stores no readable camera")
     sensors = SensorRequest(cameras={names[0]: (0,)}, image_size_hw=(64, 96))
-    stored = StoredScene(scene_dir, scene_dir.relative_to(root).as_posix())
+    stored = StoredScene(t4_scene_dir, t4_scene_dir.relative_to(t4_root).as_posix())
     try:
         start = stored.rows // 2
         episode = recorded_episodes(stored, [start], [3], HISTORY)[0]
@@ -1069,7 +1167,7 @@ def test_the_job_serves_the_sweeps_the_drivers_adapter_declares(tmp_path):
         config = {
             "input": {"data_list": str(listing)},
             "driver": {"factory": factory},
-            "simulator": {"episode_s": 20},
+            "simulator": {"episode_s": 8},
         }
         return build_job(config, "cpu")[0]
 
@@ -1155,6 +1253,43 @@ def test_a_batch_whose_rollout_raises_fails_only_the_bad_row(tmp_path, monkeypat
     done = [job.entry.route_id for batch in batches for job in batch.jobs]
     assert sorted(done) == sorted(row.token for row in rows if row is not bad)
     assert sizes[0] == 5 and len(sizes) > 2
+
+
+@pytest.mark.parametrize("failed, of_all", [(1, 0.75), (4, 0.0)])
+def test_a_failed_rollout_counts_against_the_pass_rate_of_all_routes(
+    tmp_path, monkeypatch, failed, of_all
+):
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop import job as closed_loop_job
+    from e2e_devkit.evaluation.closed_loop import rollout
+    from e2e_devkit.evaluation.closed_loop.summary import PASS_CHECKS
+    from tests.fixtures.closed_loop import closed_loop_listing
+
+    listing = tmp_path / "list.json"
+    closed_loop_listing(tmp_path, 4).write(listing)
+    config = {
+        "input": {"data_list": str(listing)},
+        "driver": {"factory": "e2e_devkit.drivers.constant_velocity:constant_velocity_driver"},
+        "simulator": {"goal_reach_m": 0.5, "episode_s": 0.4},
+        "pass_conditions": {"default": dict.fromkeys(PASS_CHECKS, False)},
+    }
+    source, rules = closed_loop_job.build_job(config, "cpu")
+    bad = {row.start_row for row in source.rows(0, 1)[:failed]}
+    real = rollout.roll_out_scenes
+
+    def roll_out(driver, episodes, *args, **kwargs):
+        if any(episode.first_row in bad for episode in episodes):
+            raise RuntimeError("bad row")
+        return real(driver, episodes, *args, **kwargs)
+
+    monkeypatch.setattr(rollout, "roll_out_scenes", roll_out)
+    closed_loop_job.run_rank(source, rules, tmp_path / "rank", 0, 1)
+    total = closed_loop_job.merge_ranks([tmp_path / "rank"], tmp_path / "merged")["all"]
+
+    assert (total["n_segments"], total["failed_routes"]) == (4 - failed, failed)
+    assert total["pass_rate_of_all_routes"] == of_all
+    if failed < 4:
+        assert total["pass_rate"] == 1.0
 
 
 def test_interval_uses_actual_range_grid_and_an_exclusive_stop(tmp_path):
@@ -1294,6 +1429,40 @@ def test_a_rerun_drops_the_traces_of_earlier_runs(tmp_path):
         merge_ranks([rank], merged)
     assert sorted(merged.glob("rollouts/**/*.rollout.jsonl")) == published
     assert not (merged / ".rollouts.staging").exists()
+
+
+@pytest.mark.parametrize(
+    "unwritten", ["segments.jsonl", "tdigests.jsonl", "failures.csv", "summary.json", "run.json"]
+)
+def test_a_lone_rank_merges_again_after_a_failed_write(tmp_path, monkeypatch, unwritten):
+    """The in-place merge removes the rank's own files only once the whole report is written."""
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.evaluation.closed_loop import job
+    from tests.fixtures.closed_loop import closed_loop_listing
+
+    listing, run = tmp_path / "list.json", tmp_path / "run"
+    closed_loop_listing(tmp_path, 2).write(listing)
+    mining = {"credit_gap_ticks": 1, "credit_width_ticks": 1, "label": {}}
+    source, rules = job.build_job(_rank_config(listing) | {"mining": mining}, "cpu")
+    job.run_rank(source, rules, run, 0, 1)
+
+    def full_at_one_file(write):
+        def writer(path, *args, **kwargs):
+            if path.name == unwritten:
+                raise OSError("No space left on device")
+            return write(path, *args, **kwargs)
+
+        return writer
+
+    with monkeypatch.context() as patch:
+        for name in ("write_text_atomic", "write_csv_atomic", "write_json_atomic"):
+            patch.setattr(job, name, full_at_one_file(getattr(job, name)))
+        with pytest.raises(OSError, match="No space left"):
+            job.merge_ranks([run], run)
+    assert job.merge_ranks([run], run)["all"]["n_segments"] == 2
+    assert len((run / "mined.jsonl").read_text().splitlines()) == 2
+    left = {path.name for path in run.iterdir()}
+    assert not left & {"segments_0.jsonl", "tdigests_0.jsonl", "failures_0.csv", "mined_0.jsonl"}
 
 
 def test_a_non_finite_plan_is_a_failure_not_a_goal(tmp_path, monkeypatch):

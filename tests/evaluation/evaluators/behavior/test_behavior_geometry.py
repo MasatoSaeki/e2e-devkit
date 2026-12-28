@@ -634,7 +634,7 @@ def test_lane_follow_scores_several_scenes_in_one_batch_as_each_alone(geometry_s
     assert actual == expected
 
 
-@pytest.mark.parametrize("name", ["departure", "yield_progress", "lane_follow"])
+@pytest.mark.parametrize("name", ["departure", "yield_progress", "lane_follow", "arrival"])
 def test_scenes_of_one_grid_are_scored_in_one_kernel_call_as_each_alone(geometry_scene, name):
     """Predictions of two Scenes and of spans on two grids are scored with one kernel call per grid and give each prediction's own `evaluate` result."""
     from dataclasses import replace
@@ -667,22 +667,35 @@ def test_scenes_of_one_grid_are_scored_in_one_kernel_call_as_each_alone(geometry
     assert len(set(expected)) > 1
 
 
-def test_stop_line_scores_scenes_of_different_stop_line_counts_in_one_call_as_each_alone(
-    geometry_scene,
+@pytest.mark.parametrize("evaluator_type", [StopLineEvaluator, StopOvershootEvaluator])
+def test_scenes_of_different_route_and_stop_line_counts_are_scored_in_one_call_as_each_alone(
+    geometry_scene, evaluator_type
 ):
-    """Predictions of two Scenes on different maps, with two and three stop lines ahead, are scored by `stop_line` in one kernel call per grid and give each prediction's own `evaluate` result."""
+    """Predictions of two Scenes on different maps, with one and two route lanelets and two and three stop lines ahead, are scored in one kernel call per grid and give each prediction's own `evaluate` result."""
     from dataclasses import replace
 
-    from lanelet2.core import LaneletMap
+    from lanelet2.core import Lanelet, LaneletMap
+    from t4scene.data.route import RouteData, RouteSegment
 
     recorded, lane, _, line = geometry_scene
     native = LaneletMap()
     native.add(lane)
+    ahead = Lanelet(
+        20000, line([(30, 3), (60, 3)]), line([(30, -3), (60, -3)]), {"subtype": "road"}
+    )
+    native.add(ahead)
     for x in (4, 7, 10):
         stop = line([(x, -3), (x, 3)])
         stop.attributes["type"] = "stop_line"
         native.add(stop)
-    other = replace(recorded, map=replace(recorded.map, lanelet_map=native))
+    route = RouteData(
+        [RouteSegment([row.id], preferred_lane_id=row.id) for row in (lane, ahead)], timestamp_ns=0
+    )
+    other = replace(
+        recorded,
+        map=replace(recorded.map, lanelet_map=native),
+        routes=RouteSequence(rows=[route], indices=np.zeros(111, dtype=np.int64)),
+    )
     inputs = [
         EvaluatorInput(planning_scene=scene, planner_output=prediction(speed), span_s=span)
         for scene in (recorded, other)
@@ -690,12 +703,12 @@ def test_stop_line_scores_scenes_of_different_stop_line_counts_in_one_call_as_ea
         for span in (None, 3.0)
     ]
 
-    counts = {
-        evidence_alone(scene, keys=("route_lanes", "stop_lines"))["stop_lines"].shape[1]
-        for scene in (recorded, other)
-    }
-    assert len(counts) == 2
-    evaluator = StopLineEvaluator()
+    counts = [
+        [evidence_alone(scene, keys=(key,))[key].shape[1] for scene in (recorded, other)]
+        for key in ("route_lanes", "stop_lines")
+    ]
+    assert counts == [[1, 2], [2, 3]]
+    evaluator = evaluator_type()
     expected = [json.dumps(encode(evaluator.evaluate(item)), sort_keys=True) for item in inputs]
     calls = []
     kernel = evaluator.function
@@ -1031,6 +1044,37 @@ def _lanelet(points, left_m, right_m, width=12):
     return torch.cat((row, row.new_zeros(width - len(row), 8)))
 
 
+def _lanes_and_oncoming(width=12):
+    """The rows `(3, width, 8)` of an oncoming lanelet, and of the successor of the lanelet under the ego and that lanelet."""
+    xs = torch.linspace(-10, 10, 5, dtype=torch.float64)
+    ahead = torch.linspace(10, 40, 7, dtype=torch.float64)
+    back = torch.linspace(40, -10, 9, dtype=torch.float64)
+    source = _lanelet(torch.stack((xs, torch.zeros(5)), -1), 1.5, 1.5, width)
+    successor = _lanelet(torch.stack((ahead, torch.zeros(7)), -1), 2.0, 1.0, width)
+    oncoming = _lanelet(torch.stack((back, torch.full((9,), 3.5)), -1), 1.75, 1.75, width)
+    return torch.stack((oncoming, successor, source))
+
+
+def test_lane_change_scores_a_path_shorter_than_another_as_alone():
+    """The second scene has no successor. Past the end of its path the padded points are those of
+    other lanelets, and they are not scored."""
+    from e2e_devkit.evaluation.evaluators.behavior.lane_change_rules import (
+        lane_change_components,
+    )
+
+    lanes = _lanes_and_oncoming(width=9)[None].repeat(2, 1, 1, 1)
+    lanes[1, 1] = 0.0
+    t = torch.arange(1, 41, dtype=torch.float64) * 0.1
+    poses = torch.stack((7.5 * t, 3.5 * t / 4, torch.ones(40), torch.zeros(40)), -1)
+    poses = poses[None].repeat(2, 1, 1)
+    data = {"lanes": lanes, "ego_agent_future": poses}
+    together = lane_change_components(poses, data, 40, 1.0)
+    for row in (slice(0, 1), slice(1, 2)):
+        alone = lane_change_components(poses[row], {k: v[row] for k, v in data.items()}, 40, 1.0)
+        for key, value in alone.items():
+            assert torch.equal(together[key][row].nan_to_num(-1.0), value.nan_to_num(-1.0)), key
+
+
 def test_lane_change_reads_the_lanelet_under_the_last_recorded_pose():
     """The source lane starts on the lanelet under the ego and chains its successor; the half
     widths are those of the lanelet that holds the last recorded pose, the successor here. Turned
@@ -1041,13 +1085,7 @@ def test_lane_change_reads_the_lanelet_under_the_last_recorded_pose():
         lane_change_components,
     )
 
-    xs = torch.linspace(-10, 10, 5, dtype=torch.float64)
-    ahead = torch.linspace(10, 40, 7, dtype=torch.float64)
-    back = torch.linspace(40, -10, 9, dtype=torch.float64)
-    source = _lanelet(torch.stack((xs, torch.zeros(5)), -1), 1.5, 1.5)
-    successor = _lanelet(torch.stack((ahead, torch.zeros(7)), -1), 2.0, 1.0)
-    oncoming = _lanelet(torch.stack((back, torch.full((9,), 3.5)), -1), 1.75, 1.75)
-    lanes = torch.stack((oncoming, successor, source))[None].expand(2, -1, -1, -1).clone()
+    lanes = _lanes_and_oncoming()[None].repeat(2, 1, 1, 1)
     turned = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.float64)
     lanes[1, ..., :2] = lanes[1, ..., :2] @ turned.T
     lanes[1, ..., 2:4] = lanes[1, ..., 2:4] @ turned.T
@@ -1063,6 +1101,38 @@ def test_lane_change_reads_the_lanelet_under_the_last_recorded_pose():
     # Aligned: the last recorded pose (x = 30 m) is on the successor, 2 m left and 1 m right.
     assert out["lane_half_width_left_m"].tolist() == [2.0, 1.5]
     assert out["lane_half_width_right_m"].tolist() == [1.0, 1.5]
+
+
+def test_lane_change_scores_scenes_on_different_maps_in_one_call_as_each_alone(geometry_scene):
+    """Predictions of two Scenes on different maps, with two lanelets and with one, are scored in one kernel call per grid and give each prediction's own `evaluate` result, passed or failed."""
+    from dataclasses import replace
+
+    from lanelet2.core import LaneletMap
+
+    recorded, lane, _, _ = geometry_scene
+    native = LaneletMap()
+    native.add(lane)
+    other = replace(recorded, map=replace(recorded.map, lanelet_map=native))
+    lanes = [evidence_alone(value, keys=("lanes",))["lanes"] for value in (recorded, other)]
+    assert [value.shape[1] for value in lanes] == [2, 1]
+    outputs = [prediction() for _ in range(3)]
+    for output, shift in zip(outputs, (0.0, 1.0, 3.0), strict=True):
+        output.poses[0][:, 1] = np.linspace(0, shift, 80)
+    inputs = [
+        EvaluatorInput(planning_scene=value, planner_output=output, span_s=span)
+        for value in (recorded, other)
+        for output in outputs
+        for span in (None, 6.0)
+    ]
+    evaluator = LaneChangeEvaluator()
+    expected = [json.dumps(encode(evaluator.evaluate(item)), sort_keys=True) for item in inputs]
+    calls = []
+    function = evaluator.function
+    evaluator.function = lambda *args, **kwargs: calls.append(1) or function(*args, **kwargs)
+    results = evaluator.evaluate_batch(inputs)
+    assert [json.dumps(encode(result), sort_keys=True) for result in results] == expected
+    assert len(calls) == 2  # one per grid: the 8 s horizon and the 6 s span
+    assert {result.passed for result in results} == {True, False}
 
 
 def _straight_route_lane(length_m: float) -> torch.Tensor:

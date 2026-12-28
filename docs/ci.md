@@ -127,8 +127,8 @@ The archive holds one simulated drive in CARLA's Town10HD, recorded with the
 three cameras (half-size JPEG) and the LiDAR (one point in eight). It contains no real street
 data. The drive has no pedestrians, its traffic lights are always green, and its clock has no
 jitter; tests of those cases build their own scenes. `t4_dataset/lists/ci/carla.json` lists its
-scoring windows. `fixture.json` (format version 4) records the hash of the build script, the
-scene of the closed-loop test, and the SHA-256 of every packaged file.
+scoring windows. `fixture.json` (format version 4) records the hash of the build script and
+the SHA-256 of every packaged file.
 
 Build a new archive from a recording that ACS exported as `*_partNN.t4scene.pb` files and one
 `*.map.pb`. Work from a clean checkout, with the recording and the output under paths that
@@ -165,10 +165,10 @@ here and in `docs/tutorial.ipynb`, which downloads the same archive.
 
 The repository token has the `contents: read` permission needed to download
 the asset. The data job checks the pinned digest before extracting
-with Python's safe `data` filter and restores `T4E2E_TEST_ROOT` and the explicit
-closed-loop scene from the fixture. It runs the CPU tests marked `data` of the closed-loop rollout of
-the pinned scene, the list provenance, the NavSim versions on a recorded window and the tutorial notebook (the ROS bag
-tests are marked `data` too and run in the ROS job). Every selected test must pass without skips; ROS bag
+with Python's safe `data` filter and sets `T4E2E_TEST_ROOT`. It runs the CPU tests marked
+`data` of the closed-loop rollout of the pinned scene, the list provenance, the NavSim versions
+on a recorded window and the tutorial notebook (the ROS bag tests are marked `data` too and run
+in the ROS job). Every selected test must pass without skips; ROS bag
 tests run separately in the required ROS job.
 
 The required closed-loop smoke starts at the middle valid center and runs three

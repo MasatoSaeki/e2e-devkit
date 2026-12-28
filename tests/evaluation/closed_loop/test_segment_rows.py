@@ -18,6 +18,7 @@ from e2e_devkit.evaluation.closed_loop.segments import (
     executed_acceleration,
     gt_speed_block,
     gt_speed_ticks,
+    recorded_accelerations,
     route_completion,
     segment_rows,
     strong_brake_block,
@@ -61,10 +62,20 @@ EGO_SHAPE = [3.8, 4.8, 1.9]
 EGO_AT_ORIGIN = torch.tensor([[0.0, 0.0, 1.0, 0.0]])  # [x, y, cos, sin], facing +x
 
 
-def test_an_event_starts_after_three_clear_ticks_and_shorter_gaps_continue_it() -> None:
-    """Flags 1 1 0 0 1 0 0 0 1: the gap of two continues the first event, the gap of three ends it."""
-    flags = torch.tensor([[1, 1, 0, 0, 1, 0, 0, 0, 1]], dtype=torch.bool)
-    assert event_onsets(flags).nonzero()[:, 1].tolist() == [0, 8]
+@pytest.mark.parametrize(
+    ("dt", "flags", "onsets"),
+    [
+        (0.1, [1, 1, 0, 0, 1, 0, 0, 0, 1], [0, 8]),
+        (0.2, [1, 0, 1, 0, 0, 1], [0, 5]),
+        (0.5, [1, 1, 0, 1], [0, 3]),
+    ],
+)
+def test_an_event_starts_after_a_clear_time_and_shorter_gaps_continue_it(dt, flags, onsets) -> None:
+    """Flagged ticks 0.1 s apart: a gap of two continues the event, one of three (0.3 s) ends it. At
+    0.2 s a gap of two ticks lasts long enough, at 0.5 s one of one.
+    """
+    ticks = event_onsets(torch.tensor([flags], dtype=torch.bool), dt=dt).nonzero()[:, 1]
+    assert ticks.tolist() == onsets
 
 
 def test_the_clearance_block_counts_collision_and_near_miss_events() -> None:
@@ -74,7 +85,7 @@ def test_the_clearance_block_counts_collision_and_near_miss_events() -> None:
     clearance = torch.tensor([[2.0, -0.2, -0.1, 3.0, 3.0, 3.0, -0.3, 0.4, -5.0]])
     live = torch.ones_like(clearance, dtype=torch.bool)
     live[0, -1] = False
-    block = clearance_block(clearance, live)
+    block = clearance_block(clearance, live, dt=0.1)
     assert block["collision_steps"].item() == 3
     assert block["collision_count"].item() == 2
     assert block["miss_steps"].item() == 4
@@ -89,22 +100,23 @@ def test_the_clearance_block_counts_collision_and_near_miss_events() -> None:
 def test_a_segment_without_agents_has_no_clearance() -> None:
     """With every clearance infinite, there are no events and the statistics stay infinite."""
     clearance = torch.full((1, 5), math.inf)
-    block = clearance_block(clearance, torch.ones(1, 5, dtype=torch.bool))
+    block = clearance_block(clearance, torch.ones(1, 5, dtype=torch.bool), dt=0.1)
     assert block["collision_count"].item() == 0
     assert math.isinf(block["clearance_min_m"].item())
     assert math.isinf(block["clearance_p5_m"].item())
 
 
 def test_strong_brake_events_follow_the_shared_event_rule() -> None:
-    """Unaveraged accelerations -3 0 0 -3 0 0 0 -3, NaN, -1 and a dead tick at -4: one braking tick
-    starts an event, a gap of two calm ticks continues it, a gap of three ends it, so three steps
-    and two events.
+    """One tick at -15 m/s^2 averages -3 over each of the five windows that hold it: the ones on
+    ticks 4 and 11 leave two calm ticks between their brakes, one event, and the one on tick 19
+    leaves three and starts another; a dead tick counts in neither.
     """
-    acceleration = torch.tensor([[-3.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, -3.0, math.nan, -1.0, -4.0]])
+    acceleration = torch.zeros(1, 24)
+    acceleration[0, [4, 11, 19]] = -15.0
     live = torch.ones_like(acceleration, dtype=torch.bool)
-    live[0, -1] = False
-    block = strong_brake_block(acceleration, live, window_ticks=1)
-    assert block["steps"].item() == 3
+    live[0, 19:] = False
+    block = strong_brake_block(acceleration, live, dt=0.1)
+    assert block["steps"].item() == 14
     assert block["count"].item() == 2
     assert block["strongest_mps2"].item() == pytest.approx(-3.0)
 
@@ -116,11 +128,24 @@ def test_a_one_tick_spike_is_not_a_strong_brake_and_half_a_second_of_braking_is(
     spike = torch.tensor([[0.0, 0.0, -6.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
     held = torch.tensor([[0.0, -3.0, -3.0, -3.0, -3.0, -3.0, 0.0, 0.0]])
     live = torch.ones_like(spike, dtype=torch.bool)
-    assert strong_brake_block(spike, live)["count"].item() == 0
-    block = strong_brake_block(held, live)
+    assert strong_brake_block(spike, live, dt=0.1)["count"].item() == 0
+    block = strong_brake_block(held, live, dt=0.1)
     assert block["steps"].item() == 1
     assert block["count"].item() == 1
     assert block["strongest_mps2"].item() == pytest.approx(-3.0)
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_one_drive_has_the_same_strong_brakes_at_any_tick_length(dt) -> None:
+    """Braking at -4 m/s^2 for 0.6 s is one strong brake, and at -4 m/s^2 for 0.2 s none, whether
+    the ticks are 0.1 or 0.2 s apart.
+    """
+    times = torch.arange(0.0, 6.0, dt)
+    held = torch.where((times > 0.99) & (times < 1.59), -4.0, 0.0)[None]
+    short = torch.where((times > 0.99) & (times < 1.19), -4.0, 0.0)[None]
+    live = torch.ones_like(held, dtype=torch.bool)
+    assert strong_brake_block(held, live, dt=dt)["count"].item() == 1
+    assert strong_brake_block(short, live, dt=dt)["count"].item() == 0
 
 
 def test_strong_braking_averages_half_a_second_and_ignores_a_teleport() -> None:
@@ -137,7 +162,7 @@ def test_strong_braking_averages_half_a_second_and_ignores_a_teleport() -> None:
     assert math.isnan(acceleration[0, 6].item())
     assert acceleration[0, 8].item() == pytest.approx(-5.0)
     assert math.isnan(acceleration[0, 9].item())
-    block = strong_brake_block(acceleration, torch.ones_like(teleported))
+    block = strong_brake_block(acceleration, torch.ones_like(teleported), dt=0.1)
     assert block["steps"].item() == 2
     assert block["count"].item() == 1
     assert block["strongest_mps2"].item() == pytest.approx(-4.0)
@@ -236,6 +261,27 @@ def test_harsh_and_gentle_acceleration_compare_magnitudes_whatever_the_signs() -
     assert not {"quad", "brake_sum", "accel_sum"} & block.keys()
 
 
+def test_a_rounded_30_hz_interval_smooths_the_recorded_acceleration_over_the_same_frames() -> None:
+    """0.2 s are six frames, whether 1/30 s was stored rounded down or up."""
+    speeds = np.repeat([0.0, 5.0], 16)
+    down, up = (
+        np.flatnonzero(recorded_accelerations(speeds, dt) > 1e-6)
+        for dt in (0.033333333, 0.033333334)
+    )
+    assert down.tolist() == up.tolist() == list(range(9, 23))
+
+
+def test_the_recorded_acceleration_is_smoothed_over_a_time_not_a_number_of_frames() -> None:
+    """A step of 5 m/s in the recorded speed reaches the frames up to 0.2 s and one frame away: two
+    on each side of it at 0.1 s are smoothed in, none at 0.5 s.
+    """
+    speeds = np.repeat([0.0, 5.0], 8)
+    reached = {
+        dt: np.flatnonzero(recorded_accelerations(speeds, dt) > 1e-6).tolist() for dt in (0.1, 0.5)
+    }
+    assert reached == {0.1: [5, 6, 7, 8, 9, 10], 0.5: [7, 8]}
+
+
 @pytest.mark.parametrize("interval_s", [0.1, 0.5])
 def test_the_recorded_acceleration_follows_the_recording_s_frame_interval(
     interval_s: float,
@@ -257,10 +303,12 @@ def test_the_recorded_acceleration_follows_the_recording_s_frame_interval(
     assert recorded.tolist() == pytest.approx([1.0 / interval_s] * 5)
 
 
-def _segment_row(heading_cos: float = 1.0, max_steps: int = 200) -> tuple[dict, dict]:
+def _segment_row(
+    heading_cos: float = 1.0, max_steps: int = 200, lateral_mps: float = 0.0, **config
+) -> tuple[dict, dict]:
     """Drive the recorded straight route of 40 frames forward at its own speed with plans heading
-    `heading_cos` along x for at most `max_steps` ticks, and return the simulator's results and
-    the segment row.
+    `heading_cos` along x and moving `lateral_mps` to the left for at most `max_steps` ticks, under
+    the simulator settings `config`, and return the simulator's results and the segment row.
     """
     route = sim_route(40, 0)
     frames = sim_frames(route)
@@ -271,7 +319,7 @@ def _segment_row(heading_cos: float = 1.0, max_steps: int = 200) -> tuple[dict, 
     sim = BatchedReplaySimulator(
         sim_episodes(store, route, 40, max_steps),
         PlacedTrackingExecutor(),
-        SimulatorConfig(replan_steps=5),
+        SimulatorConfig(replan_steps=5, **config),
         [
             Clearances(no_borders(), NEAR_MISS_M),
             ServedAgents(),
@@ -282,6 +330,7 @@ def _segment_row(heading_cos: float = 1.0, max_steps: int = 200) -> tuple[dict, 
         rows = torch.nonzero(step.replan).flatten()
         turns = torch.ones(len(rows), dtype=torch.long)
         plans = sim_forward_plans(rows)
+        plans[..., 1] = torch.arange(1, 81) * 0.1 * lateral_mps
         plans[..., 2] = heading_cos
         step = sim.step(plans if len(rows) else None, turns if len(rows) else None)
     results = sim.results()
@@ -317,6 +366,36 @@ def test_the_mean_gt_deviation_skips_the_ticks_without_a_recorded_segment() -> N
     assert int(results["deviation_measured"][0]) == 5
     assert row["mean_gt_deviation_m"] == pytest.approx(0.0, abs=1e-3)
     assert row["gt_deviation_unmeasured_rate"] == pytest.approx(0.5)
+
+
+def test_the_pooled_deviation_counts_the_pose_that_ended_a_diverged_rollout() -> None:
+    """A diverged rollout is measured once more than it has steps, where it ended. Pooled with a
+    rollout that is half unmeasured, the mean and the rate are those over all observed ticks.
+    """
+    runs = [
+        _segment_row(lateral_mps=3.0, diverge_m=1.0, diverge_after=3)[0],
+        _segment_row(heading_cos=-1.0, max_steps=10)[0],
+    ]
+    rows, sidecars = [], []
+    for route, results in zip(("veers", "turns"), runs, strict=True):
+        jobs = [SimpleNamespace(entry=Route(route, "reproducer"))]
+        (row,), (side,) = closed_loop_rows(jobs, results, 0.1)
+        rows.append(row | {"passed": False})
+        sidecars.append(side)
+    assert [row["terminated"] for row in rows] == ["diverged", "max_steps"]
+    total, measured, observed = (
+        sum(results[f"deviation_{key}"].item() for results in runs)
+        for key in ("sum", "measured", "ticks")
+    )
+    assert observed == sum(row["n_steps_run"] for row in rows) + 1
+    summary = summarize(rows, sidecars)
+    repeats = sum(results["repeat_steps"].item() for results in runs)
+    assert repeats and summary["reproducer"]["repeat_step_rate"] == repeats / observed
+    for pooled in (summary, groups_manifest([summary])):
+        assert pooled["mean_gt_deviation_m"] == pytest.approx(total / measured, rel=1e-6)
+        assert pooled["gt_deviation_unmeasured_rate"] == pytest.approx(
+            1 - measured / observed, rel=1e-6
+        )
 
 
 @pytest.mark.parametrize("in_lane", [True, False])

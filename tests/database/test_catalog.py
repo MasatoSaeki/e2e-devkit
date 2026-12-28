@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from dataclasses import replace
 from pathlib import Path
@@ -385,6 +386,52 @@ class TestCheck:
         with open_catalog(catalog) as opened:
             report = opened.check()
         assert any("name no scene" in p["problem"] for p in report["problems"])
+
+    @pytest.mark.parametrize(
+        ("damage", "problem"),
+        [
+            (lambda file: file.unlink(), "its directory holds no Parquet file"),
+            (lambda file: file.write_bytes(b""), "too small to be a Parquet file"),
+            (lambda file: shutil.rmtree(file.parent), "0 rows, the manifest records "),
+            (lambda file: shutil.copy(file, file.with_name("x.parquet")), "the manifest records "),
+        ],
+        ids=["no file left", "an unreadable file", "no directory", "a file twice"],
+    )
+    def test_check_reports_a_table_that_is_not_what_was_built(
+        self, mutable_catalog, capsys, damage, problem
+    ):
+        from e2e_devkit.cli import main
+
+        damage(resolve(mutable_catalog) / "frame" / "00000.parquet")
+        assert main(["database", "catalog", "check", "--catalog", str(mutable_catalog)]) == 1
+        found = json.loads(capsys.readouterr().out)["problems"]
+        assert [p["table"] for p in found] == ["frame"]
+        assert problem in found[0]["problem"]
+
+    @pytest.mark.parametrize("column", [0, -1], ids=["the first column", "the last column"])
+    def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog, column):
+        import pyarrow.parquet as pq
+
+        file = resolve(mutable_catalog) / "frame" / "00000.parquet"
+        footer = pq.read_metadata(file)
+        chunk = footer.row_group(0).column(column % footer.num_columns)
+        start = chunk.dictionary_page_offset or chunk.data_page_offset
+        data = bytearray(file.read_bytes())
+        data[start : start + chunk.total_compressed_size] = b"\xff" * chunk.total_compressed_size
+        file.write_bytes(bytes(data))
+        with open_catalog(mutable_catalog) as opened:
+            assert {p["table"] for p in opened.check()["problems"]} == {"frame"}
+
+    def test_check_reports_a_missing_dataset_index(self, mutable_catalog):
+        (resolve(mutable_catalog) / "dataset" / "index.json").unlink()
+        with open_catalog(mutable_catalog) as opened:
+            problems = opened.check()["problems"]
+        assert problems == [{"table": "dataset/index.json", "problem": "the file is missing"}]
+
+    def test_check_reports_an_unreadable_scene_table(self, mutable_catalog):
+        (resolve(mutable_catalog) / "scene" / "00000.parquet").unlink()
+        with open_catalog(mutable_catalog) as opened:
+            assert [p["table"] for p in opened.check()["problems"]] == ["scene"]
 
 
 class TestReading:

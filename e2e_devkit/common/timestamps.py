@@ -15,7 +15,8 @@ The tolerances and ages the package applies to times, and where each is defined:
   unusable.
 """
 
-from typing import TypeVar, overload
+from collections.abc import Callable
+from typing import Any, TypeVar, overload
 
 import numpy as np
 
@@ -85,6 +86,15 @@ def interval_to_ns(seconds: float) -> int:
     return interval_ns
 
 
+def span_steps(span_s: Any, step_ns: int, rint: Callable[[Any], Any] = round) -> Any:
+    """The steps of `step_ns` in a time span or horizon [s]: the one rounding of both.
+
+    The nearest whole number, half to even, counted in integer nanoseconds: in floating point
+    3.15 / 0.1 is below 31.5. For a float64 tensor of spans, `rint` is `torch.round`; NaN stays NaN.
+    """
+    return rint(rint(span_s * NS_PER_S) / step_ns)
+
+
 def whole_steps(duration_ns: int, step_ns: int) -> int | None:
     """The number of `step_ns` steps in `duration_ns`, at least one: the one grid check.
 
@@ -92,6 +102,16 @@ def whole_steps(duration_ns: int, step_ns: int) -> int | None:
     """
     steps = round(duration_ns / step_ns)
     return steps if steps >= 1 and abs(duration_ns - steps * step_ns) <= GRID_TOLERANCE_NS else None
+
+
+def covering_steps(duration_ns: int, step_ns: int) -> int:
+    """The fewest `step_ns` steps that last at least `duration_ns`, at least one.
+
+    Steps that fall short of it by at most `GRID_TOLERANCE_NS` last long enough.
+    """
+    if step_ns <= 0:
+        raise ValueError(f"a step must be longer than zero, got {step_ns} ns")
+    return max(-(-(duration_ns - GRID_TOLERANCE_NS) // step_ns), 1)
 
 
 def grid_steps(duration_ns: int, step_ns: int, name: str = "duration") -> int:
