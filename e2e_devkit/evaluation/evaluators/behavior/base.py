@@ -49,14 +49,18 @@ from .evidence import (
 
 
 def behavior_parameters(
-    name: str, defaults: dict[str, float], overrides: dict[str, Any]
+    name: str,
+    defaults: dict[str, float],
+    overrides: dict[str, Any],
+    positive: frozenset[str] = frozenset(),
 ) -> dict[str, float]:
     """`defaults` updated by `overrides`, validated.
 
     An unknown key raises (`horizon_s` is always known), as does a value that is not a
-    non-negative finite number. `horizon_s` is 8 s when neither gives it; it must be positive and
-    a whole number of nominal steps (the Scene's own interval decides at evaluation). The result
-    always holds `horizon_s`, so a default written out and one left out are the same parameters.
+    non-negative finite number, or zero for a key of `positive`. `horizon_s` is 8 s when neither
+    gives it; it must be positive and a whole number of nominal steps (the Scene's own interval
+    decides at evaluation). The result always holds `horizon_s`, so a default written out and one
+    left out are the same parameters.
     """
     unknown = set(overrides) - (set(defaults) | {"horizon_s"})
     if unknown:
@@ -72,6 +76,7 @@ def behavior_parameters(
             or not isinstance(value, (int, float))
             or not np.isfinite(value)
             or value < 0
+            or (value == 0 and key in positive)
         ):
             raise ValueError(f"invalid behavior parameter: {key}")
     return parameters
@@ -129,6 +134,8 @@ class BehaviorEvaluator(Evaluator):
     """
 
     defaults: dict[str, float] = {}
+    positive_parameters: frozenset[str] = frozenset()
+    """The parameters for which zero is refused as well."""
     reference = False
     geometry = False
     geometry_keys: tuple[str, ...] | None = None
@@ -168,7 +175,9 @@ class BehaviorEvaluator(Evaluator):
             self.map_range_m = require_float(
                 self.map_range_m, "map_range_m", minimum=0.0, inclusive=False
             )
-        self.parameters = behavior_parameters(self.name, self.defaults, parameters)
+        self.parameters = behavior_parameters(
+            self.name, self.defaults, parameters, self.positive_parameters
+        )
 
     @property
     def requirements(self) -> EvaluatorRequirements:
@@ -203,7 +212,7 @@ class BehaviorEvaluator(Evaluator):
         it is the configured horizon, which must be a whole number of steps.
         """
         if span_s is None:
-            horizon = self.parameters.get("horizon_s", DEFAULT_HORIZON_S)
+            horizon = self.parameters["horizon_s"]
             return grid_steps(s_to_ns(horizon), step_ns, "behavior horizon")
         return max(1, span_steps(float(span_s), step_ns))
 

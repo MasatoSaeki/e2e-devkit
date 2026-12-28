@@ -174,9 +174,11 @@ The configured model owns feature construction and its prepared `model_data`
 format; the devkit carries none of its own. Sharing the workflow does not make every prepared dataset compatible
 with every model.
 
-`--action all` is the default: infer and score. `--action merge` only
-aggregates existing rank results; it does not read Scenes or invoke the model or
-evaluators for per-sample scoring. Use merge after externally launched ranks
+`--action all` is the default: infer and score, then merge the results into `report.json` and
+print it. One rank of several (`--rank`/`--world-size`), or any rank whose launcher set
+`WORLD_SIZE`, only writes its own results.
+`--action merge` only aggregates existing rank results; it does not read Scenes or invoke the
+model or evaluators for per-sample scoring. Use it after externally launched ranks
 finish; `--launch-ranks` performs that merge automatically.
 
 The command requests the union of model/evaluator fields once per case, performs batch
@@ -273,8 +275,8 @@ without a stored plan. A closed-loop route id is the same string.
 
 `cases.jsonl` holds one compact JSON object per line, the `t4.open-loop.result` records keyed by
 `case_id`. A run appends each batch's lines in one write and `fsync`s it, after the batch is saved
-and before the rank summary. Within one file the last line of a case wins: a case record re-saved
-after drawing replaces the earlier line.
+and before the rank summary. Each case has one line. That of a drawn case is written when its
+drawing has finished, so a run that stops while drawing lacks the lines of up to one batch of cases.
 Each rank's `summary.json` and the merged `report.json` carry a
 `scoring_identity`: every evaluator's type and resolved settings (defaults
 written out, without the device it ran on) and the devkit's commit, version and
@@ -282,14 +284,16 @@ dirty flag, with a fingerprint of all of it. Two reports with the same
 fingerprint were scored by the same code under the same configuration. Merge refuses ranks of
 another configuration or another devkit: every rank record carries the run fingerprint, which
 covers the evaluators' settings, and names the devkit that wrote it
-(`common.launch.read_rank_records`).
+(`common.launch.read_rank_records`). The error names the settings in which a rank's `config.json`
+differs from the configuration of the merge.
 
-`results.case_records(rank_directory)` reads them; merge requires each rank's case records to
-cover exactly its summary's `case_ids`.
+`results.case_records(rank_directory)` reads them and refuses records of another format version;
+merge requires each rank's case records to cover exactly its summary's `case_ids`.
 
 PNG names use the policy's `output_name` (or the sample ID) and anchor timestamp,
 for example `departure_1__1787278249083429230.png`. The writer replaces unsafe
-filename characters and rejects conflicting names only among images selected for drawing.
+filename characters. When another drawn case already has the name, the case's `source_index` follows:
+`departure_1__1787278249083429230__17.png`.
 
 After merge, `report.json` retains completion/error counts, evaluator-owned
 aggregates, caller-defined groups and coverage. For example, prediction-error
@@ -483,6 +487,9 @@ this combination through inference, saved-prediction scoring, persistence and
 merge on both CPU and CUDA. The scorer's `device` is independent of the
 model's: `auto` (the default) means the rank's GPU (`cuda:N` on a rank on GPU N), also
 with `--device cpu`, and the CPU only where no GPU is visible. An explicit device stays.
+
+As in NAVSIM, every metric judges the simulated drive of a vehicle that follows the plan, not the
+poses of the plan. Ego progress compares it with the simulated drive along the recorded path.
 
 The job loads the union of model and evaluator evidence, including proposal
 route/light requirements. With the default 4-second horizon at 0.1-second

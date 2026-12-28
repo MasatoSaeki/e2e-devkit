@@ -140,6 +140,30 @@ class TestBuildStaging:
             assert catalog.manifest["rows"]["scene"] == 1
         assert not list(out.parent.glob(".catalog.staging.*"))
 
+    @pytest.mark.parametrize(
+        ("root_is", "globs", "message"),
+        [
+            ("gone", None, "is not a directory$"),
+            ("empty", None, "^no scene .* under .*/root$"),
+            ("full", ("other/*",), r"^no scene .* under .*/root with globs \['other/\*'\]$"),
+        ],
+    )
+    def test_a_build_without_scenes_is_refused_and_keeps_the_published_catalog(
+        self, tmp_path, root_is, globs, message
+    ):
+        root, out = tmp_path / "root", tmp_path / "catalog"
+        make_scene(root)
+        build(root, out)
+        published = resolve(out)
+        if root_is != "full":
+            root.rename(tmp_path / "elsewhere")
+        if root_is == "empty":
+            root.mkdir()
+        with pytest.raises(FileNotFoundError, match=message):
+            build(root, out, globs=globs)
+        assert resolve(out) == published
+        assert version_dirs(out) == [published]
+
     def test_failed_rebuild_removes_staging_and_preserves_published_catalog(
         self, mutable_catalog, tmp_path, monkeypatch
     ):
@@ -948,6 +972,25 @@ class TestBoundedBuild:
         consumer.join(10)
         assert [r["scene"] for r in results] == [str(i) for i in range(total)]
 
+    @pytest.mark.parametrize(("scenes", "pools"), [(1, []), (3, [3])])
+    def test_a_build_starts_no_more_workers_than_it_has_scenes(
+        self, tmp_path, monkeypatch, scenes, pools
+    ):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from e2e_devkit.database.catalog import build as build_module
+
+        sizes = []
+        monkeypatch.setattr(
+            build_module,
+            "process_pool",
+            lambda workers: sizes.append(workers) or ThreadPoolExecutor(workers),
+        )
+        for index in range(scenes):
+            make_scene(tmp_path / "root", name=f"scene-{index}")
+        build(tmp_path / "root", tmp_path / "catalog", workers=8)
+        assert sizes == pools
+
     def test_an_oversized_iterable_flushes_incrementally(self, tmp_path, monkeypatch):
         import pyarrow as pa
 
@@ -1066,6 +1109,28 @@ def test_a_built_catalog_partitions_boxes_by_the_scenes_source(tmp_path):
         tracks = opened.sql("SELECT track_key, label FROM track")
         assert tracks == [("car", 2)]
         assert opened.sql("SELECT count(*) FROM agent_box WHERE track_id IS NULL")[0][0] == 0
+
+
+def test_a_scene_that_fails_partway_leaves_its_path_and_error_only(tmp_path, monkeypatch):
+    from e2e_devkit.database.catalog import scan
+
+    def fail(*_):  # the last reader of a scan, after the frames and cameras are read
+        raise ValueError("cannot read the boxes")
+
+    monkeypatch.setattr(scan, "_box_rows", fail)
+    make_scene(tmp_path / "root")
+    manifest = build(tmp_path / "root", tmp_path / "catalog")
+    assert {name for name, count in manifest["rows"].items() if count} == {"scene"}
+    with open_catalog(tmp_path / "catalog") as opened:
+        row = opened.rows("SELECT readable, vehicle_id, n_frames, error FROM scene")
+    assert row == [
+        {
+            "readable": False,
+            "vehicle_id": None,
+            "n_frames": None,
+            "error": "ValueError: cannot read the boxes",
+        }
+    ]
 
 
 def test_a_scene_whose_index_states_no_digest_is_unreadable_not_unidentified(tmp_path):

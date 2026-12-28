@@ -90,7 +90,8 @@ Autoware's perception reproducer does, with its camera payloads at their recorde
 from the recorded base_link to the simulated one (cameras cannot be re-expressed); an ego that stands still
 for 50 ticks searches a wider area for its frame and, 50 ticks later, is placed back on the recording. `replayer` serves the recording on the
 simulation clock instead. Frames are consecutive LiDAR frames of the recording, so a recording must carry
-them, and the tick is their interval.
+them, and the tick is their interval. A row with the same LiDAR frame as the row before it, as where
+a sweep is missing, has `~r<start_row>` in its route, so the two rows stay apart in the report.
 
 For indexed Scenes use a [range list](../e2e_devkit/data/t4/README.md#fixed-and-variable-lengths).
 Each span defines its start and number of states. Omit `simulator.episode_s`
@@ -616,7 +617,9 @@ An inference failure remains primary if cleanup also fails.
 
 `Planner` and `TorchPlanner` live in `drivers/contract.py` with the rest of the driver contract. Torch is a core dependency.
 Subclass `TorchPlanner` with `load_model()` and `run(model, batch)`; optionally override
-`prepare_batch` for device placement or model-specific sampling noise. Loading is lazy,
+`prepare_batch` for device placement or model-specific sampling noise. Its `device` goes through
+`common.devices.resolve_device`; the default `auto` is this process's GPU when CUDA is available,
+else the CPU. Loading is lazy,
 and `run` executes under `torch.inference_mode`. Model weights and runtime cleanup
 remain model/caller-owned. Closing a rollout session only invokes its lifecycle hook.
 

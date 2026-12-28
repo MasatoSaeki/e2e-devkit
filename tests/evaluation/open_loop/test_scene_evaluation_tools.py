@@ -14,6 +14,7 @@ from t4scene.data.ego import planar_pose_3d
 from t4scene.data.route import RouteSequence
 
 from e2e_devkit.cli import main
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import RankInfo, write_rank_record
 from e2e_devkit.drivers.contract import StatelessDriver
 from e2e_devkit.evaluation.base.evaluator import EvaluatorInput, EvaluatorResult
@@ -1065,17 +1066,14 @@ def test_native_route_keeps_origin_vertex_and_stop_line_endpoint():
 
     # Dropping (0, 0) would replace this corner by a diagonal shortcut.
     lanes = torch.tensor([[[[-1.0, 0.0], [0.0, 0.0], [0.0, 2.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.count.tolist() == [2]
     assert chain.ends[0, 0].tolist() == [0.0, 0.0]
     # A real stop-line endpoint at the origin is not tensor padding either.
-    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]), zero_is_padding=False)
+    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]))
     stops = torch.tensor([[[[0.0, 0.0], [0.0, 1.0]]]])
     ego_s = torch.zeros(1, dtype=torch.float64)
-    assert stop_line_positions(stops, route, ego_s, zero_is_padding=False).tolist() == [1.0]
-    assert (
-        stop_line_positions(stops, route, ego_s).isnan().all()
-    )  # the default treats a zero point as padding
+    assert stop_line_positions(stops, route, ego_s).tolist() == [1.0]
 
 
 def test_a_stop_line_through_a_joint_of_the_route_is_found():
@@ -1089,10 +1087,10 @@ def test_a_stop_line_through_a_joint_of_the_route_is_found():
     lanes = torch.tensor(
         [[[[0.0, 0.0], [joint, 0.0]], [[joint + 1e-12, 0.0], [20.0, 0.0]]]], dtype=torch.float64
     )
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     stops = torch.tensor([[[[joint + 5e-13, -2.0], [joint + 5e-13, 2.0]]]], dtype=torch.float64)
     ego_s = torch.zeros(1, dtype=torch.float64)
-    (found,) = stop_line_positions(stops, chain, ego_s, zero_is_padding=False).tolist()
+    (found,) = stop_line_positions(stops, chain, ego_s).tolist()
     assert found == pytest.approx(joint)
 
 
@@ -1100,10 +1098,10 @@ def test_current_route_ignores_a_point_only_lane_nearer_than_a_drivable_lane():
     from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
 
     lanes = torch.tensor([[[[0.0, 0.0], [0.0, 0.0]], [[20.0, 0.0], [40.0, 0.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.starts[0].tolist() == [[20.0, 0.0]]
     assert chain.ends[0].tolist() == [[40.0, 0.0]]
-    assert not route_chain(lanes[:, :1], zero_is_padding=False).found.any()
+    assert not route_chain(lanes[:, :1]).found.any()
 
 
 def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap():
@@ -1119,7 +1117,7 @@ def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap(
             [[50.0, 0.0], [60.0, 0.0]],
         ]
     )
-    chain = route_chain(lanes[None], zero_is_padding=False)
+    chain = route_chain(lanes[None])
     assert chain.starts[0, :, 0].tolist() == [-5.0, 6.0, 15.0]
     assert chain.ends[0, :, 0].tolist() == [5.0, 15.0, 25.0]
     assert chain.cumulative[0].tolist() == [0.0, 10.0, 19.0]
@@ -1901,6 +1899,8 @@ def test_background_drawing_overlaps_next_inference_and_records_failure(tmp_path
     assert rendered == ["0", "1"]
     assert result["completed"] == 2 and result["errors"] == 0
     assert result["passed"] == 2 and result["unjudged"] == 0
+    lines = (tmp_path / "rank-0/cases.jsonl").read_text().splitlines()
+    assert sorted(json.loads(line)["case_id"] for line in lines) == ["0", "1"]  # written once
     record = case_records(tmp_path / "rank-0")["0"]
     assert "drawing failed" in record["logs"]["visualization_error"]
     assert "visualization_path" not in record["logs"]
@@ -1965,7 +1965,7 @@ def test_rank_visualizations_survive_relocation(tmp_path, monkeypatch, absolute_
     shutil.move(original / "results", moved)
     monkeypatch.chdir(collected)
     config = replace(config, output=str(moved) if absolute_output else "results")
-    with pytest.raises(ValueError, match="different runs"):
+    with pytest.raises(DevkitError, match=r"different runs; .*'rank-0': \['driver'\], 'rank-1'"):
         job.merge(replace(config, driver={"different": True}))
     report = job.merge(config)
     assert report["completed"] == 2 and report["errors"] == 0
@@ -1997,13 +1997,27 @@ def test_unused_image_names_cannot_block_recording(tmp_path, monkeypatch):
     assert [case.case_id for case in replay] == list(records) == ["sample-0", "sample-1"]
 
 
-def test_readable_image_names_reject_collisions(tmp_path):
-    """Two cases with one output name and anchor cannot share a visualization name."""
-    info = {"case_id": "opaque-id", "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
-    writer = ResultWriter(tmp_path)
-    assert writer.visualization_path(info).name == "departure_1__3000000000.png"
-    with pytest.raises(ValueError, match="duplicate artifact name"):
-        writer.visualization_path({**info, "case_id": "another-recording"})
+def test_drawn_cases_of_one_name_and_anchor_keep_their_own_pictures(tmp_path):
+    """A taken name gets the case's source index, within a rank and between merged ranks."""
+    from e2e_devkit.evaluation.open_loop.report import write_report
+
+    records = []
+    for rank, indices in enumerate(((0, 1), (2,))):
+        writer = ResultWriter(tmp_path / f"rank-{rank}")
+        for index in indices:
+            info = {"case_id": f"recording-{index}", "source_index": index}
+            image = writer.visualization_path(
+                {**info, "output_name": "departure_1", "frame_time_ns": 3_000_000_000}
+            )
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_text(info["case_id"])
+            logs = {"visualization_path": str(image)}
+            records.append({**info, "metadata": info, "logs": logs, "evaluators": {}})
+    write_report(tmp_path, records, {})
+    images = [record["logs"]["visualization_path"] for record in records]
+    name = "visualization/departure_1__3000000000"
+    assert images == [f"{name}.png", f"{name}__1.png", f"{name}__2.png"]
+    assert [(tmp_path / image).read_text() for image in images] == [r["case_id"] for r in records]
 
 
 def test_merged_report_preserves_evaluator_aggregates_and_diagnostics(tmp_path):
@@ -2588,6 +2602,19 @@ def test_merge_refuses_ranks_that_leave_a_case_uncovered(tmp_path):
     with pytest.raises(ValueError, match="exactly once"):
         job.merge(config)
     assert not (tmp_path / "report.json").exists()
+
+
+def test_case_records_of_another_format_version_are_refused(tmp_path):
+    """The results of another devkit are computed again, never read."""
+    writer = ResultWriter(tmp_path)
+    writer.reset()
+    writer.write_result(EvaluationResult(case_id="case"), {})
+    writer.flush()
+    assert list(case_records(tmp_path)) == ["case"]
+    lines = writer.cases_path.read_text()
+    writer.cases_path.write_text(lines.replace('"version": 1', '"version": 2'))
+    with pytest.raises(ValueError, match="'t4.open-loop.result' version 2"):
+        case_records(tmp_path)
 
 
 @pytest.mark.parametrize("saved", [[], ["case", "other"]])

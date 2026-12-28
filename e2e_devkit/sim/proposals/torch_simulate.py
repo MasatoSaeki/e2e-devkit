@@ -21,7 +21,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-import numpy as np
 import torch
 
 from e2e_devkit.geometry.angles import wrap_angle, yaw_to_cos_sin
@@ -410,12 +409,13 @@ def _rollout(
 _ROLLOUT_CACHE: dict = {}
 
 
-def _rollout_maybe_compiled(config_key, *args):
+def _rollout_maybe_compiled(*args):
     """Replay the rollout as a manually captured CUDA graph.
 
     The 40-step loop is ~8k tiny kernels whose launch overhead dominates
-    (~1 s eager); one capture per (shape, dtype, device) collapses it to a
-    single ~16 ms replay that is bit-identical to eager execution.  Static
+    (~1 s eager); one capture per (config, shape, dtype, device) collapses it
+    to a single ~16 ms replay that is bit-identical to eager execution: a graph
+    replays the config's numbers as they were at the capture.  Static
     input buffers are refreshed with ``copy_`` before each replay; the
     returned tensor is the graph's static output and is only valid until the
     next replay of the same graph -- the scoring stage consumes it before the
@@ -430,7 +430,7 @@ def _rollout_maybe_compiled(config_key, *args):
     # Per-row wheel bases are a graph input like the states, so all vehicles share one graph.
     tensors = (*args[:-1], config.wheel_base) if per_row else args[:-1]
     key = (
-        config_key,
+        replace(config, wheel_base=0.0) if per_row else config,
         tuple(t.shape for t in tensors),
         proposal_states.dtype,
         proposal_states.device.index,
@@ -474,19 +474,11 @@ def simulate_proposals_torch(
 ) -> torch.Tensor:  # [N, T+1, 11]
     """The PDMSimulator loop over tensors; N may span many windows."""
 
-    num_steps = proposal_states.shape[1] - 1
     velocity_profile, curvature_profile = _velocity_curvature_profiles(
         proposal_states[..., :3], config
     )
     if compile_rollout:
         return _rollout_maybe_compiled(
-            config.dt
-            if isinstance(config.wheel_base, torch.Tensor)
-            else (config.wheel_base, config.dt),
-            proposal_states,
-            initial_states,
-            velocity_profile,
-            curvature_profile,
-            config,
+            proposal_states, initial_states, velocity_profile, curvature_profile, config
         )
     return _rollout(proposal_states, initial_states, velocity_profile, curvature_profile, config)

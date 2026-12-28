@@ -21,22 +21,12 @@ from e2e_devkit.geometry.polylines import compact_rows
 from e2e_devkit.geometry.segments import (
     MAX_POINT_SEGMENT_PAIRS,
     MIN_SEGMENT_M,
-    PADDING_NORM,
     segment_projection,
 )
 from e2e_devkit.sim.kinematics import speed_mps
 
 SUSTAINED_STOP_DURATION_S = 0.5
 ROUTE_CHAIN_GAP_M = 8.0
-
-
-def point_mask(values: torch.Tensor, *, zero_is_padding: bool = True) -> torch.Tensor:
-    """Which rows of `values` `(..., D)` are finite points; legacy tensors use zero padding, native geometry does not."""
-    values = values.double()
-    valid = torch.isfinite(values).all(dim=-1)
-    if zero_is_padding:
-        valid &= values.abs().sum(dim=-1) > PADDING_NORM
-    return valid
 
 
 @dataclass(frozen=True)
@@ -109,21 +99,16 @@ def _prefix_sums(values: torch.Tensor) -> torch.Tensor:
     return values
 
 
-def route_chain(
-    route_lanes: torch.Tensor, valid: torch.Tensor | None = None, *, zero_is_padding: bool = True
-) -> RouteChain:
+def route_chain(route_lanes: torch.Tensor) -> RouteChain:
     """The chain of route lanes `(B, L, P, D)` starting at the lane nearest to the ego.
 
     The nearest lane is found by its nearest segment, over the lanes with a segment longer than
     `MIN_SEGMENT_M`. It is chained with the following such lanes that start or end within
-    `ROUTE_CHAIN_GAP_M` of the chain's end; a lane that ends there is reversed. `valid`
-    `(B, L, P)`, when given, marks the route points in place of their positions (a point at the
-    ego origin is not padding when its source row says so). A sample without a usable lane, or
-    with a non-finite point on one, has no chain (`found` False).
+    `ROUTE_CHAIN_GAP_M` of the chain's end; a lane that ends there is reversed. A sample without
+    a usable lane, or with a non-finite point on one, has no chain (`found` False).
     """
     points = route_lanes[..., :2].double()
-    if valid is None:
-        valid = point_mask(points, zero_is_padding=zero_is_padding)
+    valid = torch.isfinite(points).all(dim=-1)
     batch, lanes, width = valid.shape
     if lanes == 0 or width < 2:
         none = points.new_zeros(batch, 0)
@@ -273,7 +258,6 @@ def evaluate_stop_overshoot(
     data: dict[str, torch.Tensor],
     parameters: dict,
     *,
-    zero_is_padding: bool = True,
     spans: torch.Tensor | None = None,
 ) -> MetricEvaluation:
     """Stop success: the predicted stop position lies at most `tolerance_m` beyond the recorded one.
@@ -292,9 +276,7 @@ def evaluate_stop_overshoot(
     asked = judged_steps(
         ego_trajs, spans, optional_horizon(parameters), step_s=step_s, label="stop_overshoot"
     )
-    chain = route_chain(
-        data["route_lanes"], data.get("route_lane_valid"), zero_is_padding=zero_is_padding
-    )
+    chain = route_chain(data["route_lanes"])
     if not bool(chain.found.all()):
         raise ValueError("route_lanes contains no usable centerline")
     gt_future = data["ego_agent_future"]

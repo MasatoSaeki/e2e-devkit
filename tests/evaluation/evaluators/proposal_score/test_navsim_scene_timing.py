@@ -230,6 +230,26 @@ def test_recorded_future_interpolates_component_times_on_configured_grid():
     assert recorded[0, 0] == pytest.approx(1 / 3)
 
 
+@pytest.mark.parametrize("which", ["plan", "previous", "human"])
+def test_a_plan_with_a_nonfinite_pose_is_refused(which):
+    """NaN compares false with every threshold, so it would pass the metrics it reaches."""
+    scene = scene_with_native_map()
+    poses = np.zeros((40, 3))
+    good = plan_of(poses)
+    poses = poses.copy()
+    poses[20, 0] = np.nan
+    bad = plan_of(poses)
+    config = T4NavSimScorerConfig(device="cpu", metric_names=["ego_progress", "extended_comfort"])
+    with pytest.raises(ValueError, match="finite"):
+        T4NavSimScorer(config).score_batch(
+            [bad if which == "plan" else good],
+            [scene],
+            previous_plans=[bad if which == "previous" else good],
+            previous_scenes=[scene],
+            human_plans=[bad if which == "human" else good],
+        )
+
+
 def test_unconsumed_annotation_times_do_not_block_collision_scoring():
     scene = scene_with_native_map()
     empty = scene_boxes(np.empty((0, 9)), np.empty(0, dtype=int))
@@ -340,6 +360,39 @@ def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
     assert scorer.config.horizon_s == 4.0
     with pytest.raises(ValueError, match="interval.*Scene"):
         scorer.scorer.score(plan(0.2, 20), scene)
+
+
+@pytest.mark.parametrize(
+    "offset_m, expected",
+    [
+        (0.0, {"ego_progress": 1.0}),
+        (0.6, {"lane_keeping": 1.0}),
+        (8.0, {"driving_direction_compliance": 0.5}),
+        (8.0, {"traffic_light_compliance": 0.0}),
+    ],
+)
+def test_route_metrics_judge_the_simulated_drive(offset_m, expected):
+    """A plan beside the recorded path: the vehicle starts on the path and only approaches the plan."""
+    scene = scene_with_native_map()
+    poses = np.array(recorded_future(scene, 40, 0.1, current_ego_local=True), dtype=np.float64)
+    poses[:, 1] += offset_m
+    config = T4NavSimScorerConfig(
+        device="cpu", metric_names=list(expected), human_penalty_filter=False
+    )
+    assert T4NavSimScorer(config).score(plan_of(poses), scene).values == pytest.approx(expected)
+
+
+def test_ego_progress_of_a_drive_along_itself_is_full_where_no_vehicle_can_follow_it():
+    """Both drives are simulated, so a recorded path with a jump ahead still gives 1.0 against itself."""
+    scene = scene_with_native_map()
+    poses = np.array(recorded_future(scene, 40, 0.1, current_ego_local=True), dtype=np.float64)
+    poses[20:, 0] += 15.0
+    config = T4NavSimScorerConfig(
+        device="cpu", metric_names=["ego_progress"], human_penalty_filter=False
+    )
+    plan = plan_of(poses)
+    values = T4NavSimScorer(config).score(plan, scene, human_plan=plan).values
+    assert values["ego_progress"] == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("offset_row", [None, "history", "current"])

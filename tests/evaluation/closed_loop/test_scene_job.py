@@ -509,9 +509,8 @@ def test_ranks_that_sharded_different_lists_do_not_merge(tmp_path):
 def test_a_list_regenerated_with_other_anchor_rows_is_another_input_even_when_tokens_collide(
     tmp_path, monkeypatch
 ):
-    """With a missing sweep two anchor rows use one LiDAR frame, so their route tokens are equal:
-    the identity is the rows themselves. (The collision is made by serving rows 31 and 32 as one
-    frame.)
+    """Two lists can give different rows the same route tokens: the identity is the rows themselves.
+    (The collision is made by serving rows 31 and 32 as one frame.)
     """
     pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
     from e2e_devkit.evaluation.closed_loop import episodes
@@ -538,6 +537,36 @@ def test_a_list_regenerated_with_other_anchor_rows_is_another_input_even_when_to
         run_rank(source, rules, directory, rank, 2)
     with pytest.raises(ValueError, match="different inputs"):
         merge_ranks(ranks, tmp_path / "merged")
+
+
+def test_two_rows_on_one_lidar_frame_are_two_routes(tmp_path):
+    """Where a sweep is missing, a row repeats the LiDAR frame of the row before it. The first of the
+    two cannot be replayed: the report lists it as failed and keeps the others.
+    """
+    pytest.importorskip("tdigest", reason="install e2e-devkit[closed-loop]")
+    from e2e_devkit.common.artifact_io import read_csv_rows
+    from e2e_devkit.evaluation.closed_loop.job import build_job, merge_ranks, run_rank
+    from tests.fixtures.datalist import identified
+    from tests.fixtures.scene import window_manifest
+
+    def repeat(stored):
+        frames = np.arange(len(stored.timestamps_ns))
+        frames[32:] -= 1
+        return replace(stored, frame_indices=frames)
+
+    root, listing, run = tmp_path / "root", tmp_path / "list.json", tmp_path / "run"
+    scene = edit_recording(make_scene(root), repeat).relative_to(root).as_posix()
+    rows = [(scene, row) for row in (31, 32, 33)]
+    identified(root, rows, manifest=window_manifest(2, 1)).write(listing)
+    source, rules = build_job(_rank_config(listing), "cpu")
+    run_rank(source, rules, run, 0, 1)
+    summary = merge_ranks([run], run)
+
+    first, second, third = (route for _, route in source.assigned(0, 1))
+    assert second == f"{first}~r32"
+    assert [row["route"] for row in read_csv_rows(run / "failures.csv")] == [first]
+    assert [json.loads(row)["route"] for row in (run / "segments.jsonl").open()] == [second, third]
+    assert (summary["all"]["n_segments"], summary["all"]["failed_routes"]) == (2, 1)
 
 
 def test_a_driver_reads_the_stored_osm_of_the_scenes_it_drives(tmp_path, monkeypatch):

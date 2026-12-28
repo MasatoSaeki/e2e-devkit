@@ -229,7 +229,9 @@ class OracleScorer:
         scene: T4Scene,
         *,
         metric_names: Collection[str],
+        simulate: bool = True,
     ) -> dict[str, Any]:
+        """The components of the plan's simulated drive; without ``simulate`` the plan is the drive."""
 
         validate_scene_sampling(scene, int(plan.interval_ns))
         validate_scene_sampling(scene, interval_to_ns(self.config.interval_s))
@@ -260,21 +262,13 @@ class OracleScorer:
         needs_annotations = bool(
             required.intersection({"no_at_fault_collisions", "time_to_collision_within_bound"})
         )
-        needs_states = bool(
-            required.intersection(
-                {
-                    "no_at_fault_collisions",
-                    "time_to_collision_within_bound",
-                    "history_comfort",
-                    # Upstream reads DAC off the LQR rollout, not the raw plan.
-                    "drivable_area_compliance",
-                }
-            )
-        )
         if needs_map and not isinstance(map_data, MapData):
             raise NavSimScoringError("NavSim scoring requires a public Lanelet2 map")
 
-        states = _simulate(poses, scene, self.config) if needs_states else None
+        # Upstream reads every metric off the LQR rollout, not the raw plan.
+        states = _simulate(poses, scene, self.config) if simulate else None
+        if states is not None:
+            poses = _state_poses(states)
         if required.intersection(
             {
                 "no_at_fault_collisions",
@@ -408,7 +402,7 @@ class OracleScorer:
             )
 
         if "ego_progress" in required:
-            human = _human_poses(scene, self.config)
+            human = _state_poses(_simulate(_human_poses(scene, self.config), scene, self.config))
             ep, ep_gated = formulas.ego_progress_with_gate(poses, human)
             values["ego_progress"] = float(ep)
             coverage["ego_progress_gated"] = float(ep_gated)

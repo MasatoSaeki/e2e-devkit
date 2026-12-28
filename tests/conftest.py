@@ -2,7 +2,8 @@
 
 Tests come in three tiers and the markers matter:
 
-* unmarked -- pure logic, no dataset, no GPU.  These must always pass.
+* unmarked -- pure logic, no dataset, no GPU.  These must always pass, so they see no GPU
+  on a machine that has one, and neither do the processes they start.
 * ``@pytest.mark.data`` -- needs the T4 dataset on disk.  Skipped when
   ``T4E2E_TEST_ROOT`` is unset, so a laptop checkout still runs the suite.
 * ``@pytest.mark.gpu`` -- needs CUDA.
@@ -14,6 +15,7 @@ scene, which is precisely the class of bug that matters here.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from typing import Optional
@@ -37,6 +39,34 @@ def pytest_configure():
 
 
 SHARD_ENV = "T4E2E_TEST_SHARD"
+
+
+def pytest_collection_finish(session):
+    """Start CUDA, when a ``gpu`` test is selected, before another test can hide the GPUs.
+
+    CUDA reads ``CUDA_VISIBLE_DEVICES`` once per process. A test whose query reached it with the
+    GPUs hidden would leave the ``gpu`` tests after it without one.
+    """
+    if any(item.get_closest_marker("gpu") for item in session.items):
+        import torch
+
+        if torch.cuda.is_available():
+            with contextlib.suppress(RuntimeError):  # `pytest_runtest_setup` skips with the reason
+                torch.cuda.init()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """Hide the GPUs from a test without the ``gpu`` marker, its fixtures and its processes."""
+    if item.get_closest_marker("gpu"):
+        return (yield)
+    import torch
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CUDA_VISIBLE_DEVICES", "")  # read by the processes the test starts
+        patch.setattr(torch.cuda, "is_available", lambda: False)
+        patch.setattr(torch.cuda, "device_count", lambda: 0)
+        return (yield)
 
 
 @pytest.hookimpl(tryfirst=True)

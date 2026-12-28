@@ -15,6 +15,7 @@ import math
 
 import torch
 
+from e2e_devkit.evaluation.defaults import DEFAULT_HORIZON_S
 from e2e_devkit.evaluation.evaluators.behavior.metrics import (
     MetricEvaluation,
     judged_steps,
@@ -25,7 +26,7 @@ from e2e_devkit.evaluation.evaluators.behavior.metrics import (
 from e2e_devkit.geometry.boxes import box_border_distance, box_corners, ego_box
 from e2e_devkit.geometry.segments import MAX_POINT_SEGMENT_PAIRS, MIN_SEGMENT_M
 
-DEFAULT_PARAMETERS = {"horizon_s": 8.0, "contact_m": 0.0}
+DEFAULT_PARAMETERS = {"horizon_s": DEFAULT_HORIZON_S, "contact_m": 0.0}
 # The bounding-box gap equals the distance where the box is axis-aligned and the segment parallel,
 # and can then round above it: a pair whose gap is within this of the bound is measured too.
 GAP_SLACK_M = 1e-6
@@ -171,12 +172,11 @@ def evaluate_road_border_contact(
     chunks of whole samples of at most `MAX_POINT_SEGMENT_PAIRS` pose-segment pairs, each pair only
     where it can decide the rule (`_deciding_distance`).
     """
-    p = {**DEFAULT_PARAMETERS, **parameters}
     if ego_trajs.ndim != 3 or ego_trajs.shape[-1] < 4:
         raise ValueError("simple_turn needs predicted poses (N, T, 4) [x, y, cos, sin]")
     step_s = step_seconds(data)
     steps = judged_steps(
-        ego_trajs, spans, float(p["horizon_s"]), step_s=step_s, label="simple_turn"
+        ego_trajs, spans, float(parameters["horizon_s"]), step_s=step_s, label="simple_turn"
     )
     poses = ego_trajs[..., :4].double()
     shape = torch.as_tensor(data["ego_shape"]).to(poses)
@@ -191,7 +191,7 @@ def evaluate_road_border_contact(
     inside = within_steps(steps, poses.shape[1], poses.device)
     pairs = 4 * poses.shape[1] * max(borders.shape[1], 1) * max(borders.shape[2] - 1, 1)
     chunk = max(1, MAX_POINT_SEGMENT_PAIRS // pairs)
-    contact_m = float(p["contact_m"])
+    contact_m = float(parameters["contact_m"])
     distance = torch.cat(
         [
             _deciding_distance(
@@ -202,7 +202,7 @@ def evaluate_road_border_contact(
         ]
     )
     judged = distance.masked_fill(~inside, math.inf)
-    contact = judged <= float(p["contact_m"])
+    contact = judged <= float(parameters["contact_m"])
     touched = contact.any(dim=1)
     first = (contact.int().argmax(dim=1) + 1).to(poses) * step_s
     nearest = judged.amin(dim=1)

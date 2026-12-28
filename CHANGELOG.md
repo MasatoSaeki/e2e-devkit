@@ -223,9 +223,10 @@ What users of the devkit will notice in each release, newest first.
 - `pure_pursuit` with `longitudinal: first_step` stands still behind a plan that stands still. It used to
   drive the few cm between the ego and the plan's first pose again on every replan, so a stopped ego
   crept on, and one just past the plan's stop sped up. A new plan slower than 0.2 m/s now moves the ego
-  by at most the plan's following step, and a pose behind the ego no longer drives it forwards. Rollouts
-  with stops are not comparable with earlier versions: an ego that stands counts as stalled, and a stop
-  loses its last, partial step, so its braking over 0.5 s reads up to a fifth stronger.
+  by at most the plan's following step, and a step backwards no longer drives it forwards. Rollouts with
+  stops are not comparable with earlier versions. In the `reproducer` mode an ego that has stood for 100
+  ticks is placed back on the recording, which fails the `snap` pass condition where it is enforced. And a
+  stop loses its last, partial step, so its braking over 0.5 s reads up to a fifth stronger.
 - `MapQueries.red_light_crossings` no longer takes `signal_caches`: it shares the signals of the
   segments of one call itself. Pass the segments of one plan in one call.
 - `T4NavSimScorer` refuses a plan with a NaN or infinite pose within the horizon. Such a plan got 1.0
@@ -235,16 +236,17 @@ What users of the devkit will notice in each release, newest first.
 - `t4e2e database catalog build`, `refresh` and `datalist` start no more worker processes than there
   are scenes, and none for a single scene, which used to take a few seconds longer in one.
 - A recording ID, a dataset index's Scene path and manifest path, and a path given to the Scene
-  writer are refused when they contain `..` behind a backslash, as a data list's scene paths
-  already were. `is_safe_scene_path` is removed from `e2e_devkit.data.t4.datalists`; use
-  `e2e_devkit.data.t4.recording.is_dataset_relative`.
+  writer are refused when they contain `..` behind a backslash or start with a backslash, as a data
+  list's scene paths already were. `is_safe_scene_path` is removed from
+  `e2e_devkit.data.t4.datalists`; use `e2e_devkit.data.t4.recording.is_dataset_relative`.
 - Every metric of `proposal_score` judges the simulated drive that follows the plan, as in NAVSIM.
   Driving direction, lane keeping, traffic lights and ego progress judged the poses of the plan, so
   their scores change.
 - `trajectory_hit` refuses a plan whose interval is not the Scene's, as `prediction_error` does. It
   used to score such a plan between its poses. A Driver returns plans on the Scene's interval.
 - An open-loop run writes a drawn case to `cases.jsonl` once, when its drawing has finished, instead
-  of before and again after it. A run stopped while drawing lacks the lines of up to one batch.
+  of before and again after it. A run stopped while drawing lacks the lines of the scoring group it was
+  saving, as before, and of up to `batch_size` earlier cases that waited for their picture.
 - `t4e2e visualize` names the time at which a short plan's displacement error is read, for example
   `FDE@2s` for a 2 s plan. It said `FDE@4s`.
 - Merging the ranks of an open-loop run needs much less memory: it reads the cases' diagnostics one

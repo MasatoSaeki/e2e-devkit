@@ -93,7 +93,9 @@ class MiningRules:
         config = require_mapping(config, "mining")
         if unknown := set(config) - set(cls.__dataclass_fields__):
             raise ValueError(f"unknown mining keys {sorted(unknown)}")
-        border_margin_m = float(config.get("border_margin_m", cls.border_margin_m))
+        border_margin_m = require_float(
+            config.get("border_margin_m", cls.border_margin_m), "mining border_margin_m"
+        )
         if not 0.0 <= border_margin_m <= NEAR_MISS_M:
             raise ValueError(
                 f"mining border_margin_m {border_margin_m} is outside 0 to {NEAR_MISS_M} m, the margin"
@@ -101,7 +103,9 @@ class MiningRules:
             )
         return cls(
             border_margin_m=border_margin_m,
-            moving_mps=float(config.get("moving_mps", cls.moving_mps)),
+            moving_mps=require_float(
+                config.get("moving_mps", cls.moving_mps), "moving_mps", minimum=0.0
+            ),
             credit_gap_ticks=require_int(
                 config.get("credit_gap_ticks", cls.credit_gap_ticks), "credit_gap_ticks", minimum=0
             ),

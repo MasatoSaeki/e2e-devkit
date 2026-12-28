@@ -44,7 +44,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--action",
         choices=("all", "merge"),
         default="all",
-        help="all: infer and score (default); merge: aggregate existing rank results",
+        help="all: infer and score, and merge the results unless this is one rank of several or its"
+        " launcher set WORLD_SIZE (default); merge: aggregate existing rank results",
     )
     add_run_options(parser)
 
@@ -61,10 +62,13 @@ def run(args: argparse.Namespace) -> int:
         return launched or _exit_code(json.loads((args.output_dir / "report.json").read_text()))
     info = rank_of(args)
     raw.update(rank=info.rank, world_size=info.world_size)
-    report = _run(raw, args.action)
+    if args.action == "all":
+        _run(raw, "all")
+        if not info.alone:
+            return 0  # the launcher, or `--action merge`, merges the ranks
+    report = _run(raw, "merge")
     print_json(report)
-    # A rank of several completed its share; the merge answers for the failed cases of all ranks.
-    return _exit_code(report) if info.alone or args.action == "merge" else 0
+    return _exit_code(report)
 
 
 def _exit_code(report: dict[str, Any]) -> int:

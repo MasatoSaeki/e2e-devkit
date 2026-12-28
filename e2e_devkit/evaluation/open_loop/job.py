@@ -15,8 +15,9 @@ import torch
 from t4scene import PlanningOutput, PlanningOutputMetadata, PlanningOutputs
 from t4scene.data.array_ops import to_numpy
 
-from e2e_devkit.common.artifact_io import fingerprint, write_json_atomic
+from e2e_devkit.common.artifact_io import fingerprint, read_mapping, write_json_atomic
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     EXECUTION_SETTINGS,
     RankInfo,
@@ -260,13 +261,13 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         drawers: ProcessPoolExecutor,
         output: PlanningOutput | None = None,
     ) -> None:
-        # Keep scored results durable even if the process stops during drawing.
-        writer.write_result(result, info)
         records.append((result, info))
         if output is None or not should_draw(result):
+            writer.write_result(result, info)
             release_diagnostics(evaluators, result)
             return
-        # One drawing batch at most. Waiting here bounds retained results.
+        # `finish_drawing` writes a drawn case, with its picture's path or its drawing error.
+        # One drawing batch at most. Waiting here bounds retained and unwritten results.
         if len(drawing) >= config.batch_size:
             finish_drawing()
         path = writer.visualization_path(info)
@@ -394,6 +395,21 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
             driver.close()  # type: ignore[unreachable]
 
 
+def _changed_settings(config: SceneOpenLoopConfig, folder: Path) -> list[str]:
+    """The settings that the rank of ``folder`` ran with another value than ``config`` has.
+
+    None are known without the rank's ``config.json``.
+    """
+    ran = read_mapping(folder / "config.json")
+    if not ran:
+        return []
+    return [
+        name
+        for name, value in asdict(config).items()
+        if name not in EXECUTION_SETTINGS and fingerprint(ran.get(name)) != fingerprint(value)
+    ]
+
+
 def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     from .report import write_report
 
@@ -401,9 +417,15 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     expected_fingerprint = config_fingerprint(config)
     records = []
     folders = [output / f"rank-{rank}" for rank in range(config.world_size)]
-    summaries = read_rank_records(
-        [folder / "summary.json" for folder in folders], run=expected_fingerprint
-    )
+    try:
+        summaries = read_rank_records(
+            [folder / "summary.json" for folder in folders], run=expected_fingerprint
+        )
+    except ValueError as error:
+        changed = {f.name: names for f in folders if (names := _changed_settings(config, f))}
+        if not changed:
+            raise
+        raise DevkitError(f"{error}; settings unlike this configuration: {changed}") from error
     for rank, (folder, summary) in enumerate(zip(folders, summaries, strict=True)):
         saved = case_records(folder)
         if saved.keys() != set(summary["case_ids"]):
