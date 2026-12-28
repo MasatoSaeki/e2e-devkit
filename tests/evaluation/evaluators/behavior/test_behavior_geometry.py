@@ -124,6 +124,17 @@ def test_lane_width_preserves_legacy_padding_semantics(padding):
     )
 
 
+def test_lane_width_of_an_even_number_of_points_is_between_the_middle_two():
+    from e2e_devkit.evaluation.evaluators.behavior.source_lane import lane_half_widths
+
+    lane = torch.tensor([[x, 0, 1, 0, 0, w, 0, -2 * w] for x, w in enumerate((1.0, 2.0, 4.0, 5.0))])
+    padded = torch.cat((lane, torch.zeros(3, 8)))
+    assert lane_half_widths(torch.stack((padded, padded.flip(0)))) == (
+        pytest.approx([3.0, 3.0]),
+        pytest.approx([6.0, 6.0]),
+    )
+
+
 @pytest.mark.parametrize(
     "evaluator_type,expected_packs",
     [
