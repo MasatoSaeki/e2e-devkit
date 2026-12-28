@@ -39,8 +39,10 @@ def resample_poses(
     The input poses are `interval_ns` apart after the anchor. The result is `(B, count, 3)`, by
     `geometry.polylines.poses_at_times`: positions are linear, yaws are unwrapped from the anchor,
     and the anchor is a known knot at time zero. A grid reaching beyond the poses holds the last
-    pose unless `extrapolate`.
+    pose unless `extrapolate`. Only the poses up to the end of the grid are read.
     """
+    # A grid that ends on a pose would read the next one with weight 0, and 0 * NaN is NaN.
+    poses = poses[:, : -(-count * target_interval_ns // interval_ns)]
     times = torch.arange(1, count + 1, dtype=torch.float64, device=poses.device) * ns_to_s(
         target_interval_ns
     )

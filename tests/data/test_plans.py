@@ -93,6 +93,20 @@ def test_a_grid_beyond_a_plan_is_refused_as_before_unless_extrapolating(extrapol
     assert str(new.value) == str(old.value)
 
 
+@pytest.mark.parametrize(
+    ("count", "interval_ns", "read"), [(8, 500_000_000, 40), (5, 250_000_000, 13)]
+)
+def test_only_the_poses_up_to_the_end_of_the_grid_are_read(count, interval_ns, read):
+    """A grid that ends on a pose does not read the next one; one that ends between two reads both."""
+    poses = np.cumsum(np.full((1, 50, 3), 0.1), axis=1)
+    plan = PlanningOutput(0, 100_000_000, poses)
+    whole = resample_plan(plan, count, interval_ns)
+    poses[0, read] = np.nan
+    assert_same_plan(resample_plan(plan, count, interval_ns), whole)
+    poses[0, read - 1] = np.nan
+    assert np.isnan(resample_plan(plan, count, interval_ns).poses[0, -1]).all()
+
+
 def test_no_plans_are_no_plans():
     assert resample_plans([], 5, 100_000_000) == []
 
