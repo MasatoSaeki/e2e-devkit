@@ -324,7 +324,7 @@ Per run directory:
 | `segments.jsonl` | One row per rollout: route identity, termination, route completion, deviations, the `object` (clearance, near misses), `contact`, `road_border`, `red_light_violation` and `strong_brake` event blocks, `comfort`, `gt_speed`, `turn_indicator`, `reproducer`, `perception_mode`, `passed` and `group` (`driver`). A rank adds its own rows to `segments_<rank>.jsonl` after every batch, and the rows that failed so far to `failures_<rank>.csv`, so a run that stops early leaves the rows it judged there. It cannot be resumed, and only complete ranks are merged. |
 | `tdigests.jsonl` | Each route's object and road-border clearance t-digests. |
 | `failures.csv` | The rows that could not be rolled out, with the error. |
-| `summary.json` | `groups`: each group's pooled metrics and pass counts; `all`: their totals and the pass rate. |
+| `summary.json` | `groups`: each group's pooled metrics and pass counts; `all`: their totals, the pass rate of the rows that were rolled out (`pass_rate`), the number that could not be (`failed_routes`) and the pass rate of all rows, a failed one counted as not passed (`pass_rate_of_all_routes`; `null` when the run has no route at all). |
 | `run.json`, `rank_<rank>.json` | The run's scope and each rank's record. |
 | `rollouts/driver/<route>_0_<frames>.rollout.jsonl` | The per-tick trace. |
 
