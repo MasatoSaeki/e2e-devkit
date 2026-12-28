@@ -1967,6 +1967,14 @@ def test_rank_visualizations_survive_relocation(tmp_path, monkeypatch, absolute_
     config = replace(config, output=str(moved) if absolute_output else "results")
     with pytest.raises(DevkitError, match=r"different runs; .*'rank-0': \['driver'\], 'rank-1'"):
         job.merge(replace(config, driver={"different": True}))
+    # Settings are blamed only where they made another run, not where they are written otherwise.
+    summary = moved / "rank-1/summary.json"
+    recorded = summary.read_text()
+    summary.write_text(json.dumps({**json.loads(recorded), "devkit": "another"}))
+    spelled = {"departure": {"type": "departure", "horizon_s": 5}}
+    with pytest.raises(ValueError, match="different devkits .* rerun them on one$"):
+        job.merge(replace(config, evaluators=spelled))
+    summary.write_text(recorded)
     report = job.merge(config)
     assert report["completed"] == 2 and report["errors"] == 0
     records = [
