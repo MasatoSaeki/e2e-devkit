@@ -9,8 +9,10 @@ import torch
 
 
 def float64(values: Any) -> torch.Tensor:
-    """Return a float64 CPU tensor copy of `values` (a numpy array of any strides, read-only or not, a sequence or a scalar).
+    """Return a float64 CPU tensor copy of `values` (a tensor on any device, a numpy array of any strides, read-only or not, a sequence or a scalar).
 
     Map-frame coordinates need float64.
     """
+    if isinstance(values, torch.Tensor):
+        return values.to("cpu", torch.float64, copy=True)
     return torch.from_numpy(np.array(values, dtype=np.float64))

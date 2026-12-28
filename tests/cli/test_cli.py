@@ -16,6 +16,7 @@ from e2e_devkit.cli.options import (
     rank_of,
 )
 from e2e_devkit.common.extras import require_extra
+from tests.fixtures.cli import datalist_args, parse
 
 
 def _walk(parser, prefix=()):
@@ -166,6 +167,49 @@ def test_a_refusal_is_one_line_on_stderr_and_exit_2(monkeypatch, capsys):
     assert capsys.readouterr().err == "t4e2e: error: no such thing\n"
 
 
+@pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        (
+            "datalist --catalog c --camera-names none --output l.json",
+            "--max-scenes=0 --limit-per-scene=-1 --center-stride=0 --workers=0 --max-ego-accel=nan"
+            " --center-pair-period=1",
+        ),
+        ("database catalog build --root r --output-dir c", "--workers=-1"),
+        ("database catalog prune --catalog c", "--keep=-1 --older-than=-1 --older-than=nan"),
+        ("database catalog scenes --catalog c", "--limit=-1"),
+        ("database audits geometry --db s --catalog c", "--max-distance-m=-5 --max-distance-m=inf"),
+        ("database audits extent --db s --catalog c", "--max-extent-m=nan --min-extent-m=-1"),
+        ("evaluate-closed-loop job.yaml", "--launch-ranks=0"),
+        ("evaluate-scene-open-loop job.yaml --output-dir o", "--launch-ranks=-1"),
+        ("store-executed-scenes --recorded r --runs j --output-dir o", "--workers=0"),
+    ],
+)
+def test_a_number_below_what_an_option_takes_is_refused_by_the_parser(
+    command, options, capsys, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)  # the paths are relative: an option let through writes here
+    for option in options.split():
+        with pytest.raises(SystemExit) as refused:
+            main([*command.split(), option])
+        assert refused.value.code == 2
+        error = capsys.readouterr().err.splitlines()[-1]
+        assert f"argument {option.partition('=')[0]}: must be at least" in error
+
+
+def test_zero_keeps_its_meaning_where_an_option_gives_it_one():
+    prune = ["prune", "--catalog", "c", "--keep", "0", "--older-than", "0"]
+    args = parse("database", ["catalog", *prune])
+    assert (args.keep, args.older_than) == (0, 0.0)
+    assert parse("database", ["catalog", "scenes", "--catalog", "c", "--limit", "0"]).limit == 0
+    assert (
+        datalist_args(
+            ["--catalog", "c", "--camera-names", "none", "--output", "l", "--max-ego-accel", "0"]
+        ).max_ego_accel
+        == 0
+    )
+
+
 def test_logging_is_configured_once_for_every_command_by_v_and_q(monkeypatch):
     import logging
 
@@ -262,6 +306,44 @@ def test_launch_ranks_refuses_an_explicit_rank_or_world_size(relaunched, tmp_pat
     assert main([*args, *option]) == 2
     assert "--rank and --world-size" in capsys.readouterr().err
     assert relaunched == []
+
+
+@pytest.mark.parametrize(
+    ("visible", "device", "devices"),
+    [
+        ("3,5", "auto", ["3", "5"]),
+        ("0,0", "auto", ["0", "0"]),
+        ("0", "cpu", None),  # CPU ranks need no GPU each
+        ("-1", "auto", None),  # CUDA hides every GPU
+        ("", "auto", None),
+    ],
+)
+def test_launch_ranks_gives_gpus_only_to_ranks_that_use_one(
+    monkeypatch, tmp_path, visible, device, devices
+):
+    from e2e_devkit.common.launch import DistributedLaunchResult, LocalDistributedLauncher
+
+    given = []
+
+    def run(self, command, *, merge=None):
+        given.append(self.devices)
+        return DistributedLaunchResult("run", "failed", self.world_size, ())
+
+    monkeypatch.setattr(LocalDistributedLauncher, "run", run)
+    monkeypatch.setattr("torch.cuda.device_count", lambda: 0)  # only the list decides
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    args = [
+        "evaluate-closed-loop",
+        "job.yaml",
+        "--output-dir",
+        str(tmp_path),
+        "--device",
+        device,
+        "--launch-ranks",
+        "2",
+    ]
+    assert main(args) == 1
+    assert given == [devices]
 
 
 @pytest.mark.parametrize(("rows", "code"), [("", 0), ("route-a,RuntimeError('x')\n", 1)])

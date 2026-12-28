@@ -152,6 +152,17 @@ def test_sequence_options_reject_strings(field, value):
         DataListBuildConfig(**options)
 
 
+@pytest.mark.parametrize(
+    "field, minimum",
+    [("center_stride", 1), ("center_pair_period", 2), ("max_scenes", 1), ("limit_per_scene", 1)],
+)
+def test_a_count_below_its_minimum_is_refused(field, minimum):
+    """The Python way to build a list refuses what the command line does."""
+    DataListBuildConfig(**{"camera_names": ["none"], field: minimum})
+    with pytest.raises(ValueError, match=f"{field} must be at least {minimum}"):
+        DataListBuildConfig(**{"camera_names": ["none"], field: minimum - 1})
+
+
 @pytest.mark.parametrize("field, values", SEQUENCE_VALUES.items())
 def test_sequence_options_store_tuples_as_lists(field, values):
     config = DataListBuildConfig(**{"camera_names": ["none"], field: values})
@@ -444,10 +455,6 @@ class TestCenterPairs:
         # is not always one stride later; pairing it anyway would hand extended
         # comfort a predecessor from the wrong planning cycle.
         assert datalist_builder.center_pairs([0, 25, 30], period=10, stride=5) == [0]
-
-    def test_a_period_below_two_cannot_hold_a_pair(self):
-        with pytest.raises(ValueError):
-            datalist_builder.center_pairs([0], period=1, stride=5)
 
     def test_a_missing_sweep_between_two_centres_does_not_split_their_pair(self, tmp_path):
         """Rows 4 and 5 have no sweep, so the centres at rows 2 and 7 are LiDAR frames 2 and

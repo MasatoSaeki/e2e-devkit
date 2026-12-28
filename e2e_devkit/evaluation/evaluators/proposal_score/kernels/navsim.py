@@ -28,7 +28,6 @@ from e2e_devkit.data.plans import (
     validate_scene_sampling,
 )
 from e2e_devkit.data.scene_times import require_grid_times
-from e2e_devkit.evaluation.contacts.collisions import ttc_projection_steps
 from e2e_devkit.evaluation.evaluators.proposal_score.constants import (
     LANE_KEEPING_DEVIATION_M,
     LANE_KEEPING_HORIZON_S,
@@ -522,7 +521,7 @@ def _history_comfort_rows(
         )
         combined = torch.cat((_states_from_poses(local, dt), states[rows]), dim=1)
         times = torch.arange(combined.shape[1], device=states.device, dtype=states.dtype) * dt
-        values[rows] = ego_is_comfortable_torch(combined, times).all(dim=-1).to(states.dtype)
+        values[rows] = ego_is_comfortable_torch(combined, times, "v2").all(dim=-1).to(states.dtype)
     return values
 
 
@@ -666,7 +665,7 @@ def _annotation_window(
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[Sequence[str | None] | None]]:
     """The boxes, labels and track IDs of each annotation frame the metrics read, padded to the TTC lookahead."""
     needs_annotations = bool(set(required_metrics) & OBJECT_METRICS)
-    observation_frames = int(config.num_steps) + ttc_projection_steps(config.interval_s)[-1] + 1
+    observation_frames = int(config.num_steps) + config.ttc_lookahead_steps + 1
     required_annotations = (
         observation_frames
         if "time_to_collision_within_bound" in required_metrics
@@ -987,7 +986,7 @@ def _components(
                 raise ValueError("history comfort requires simulated states")
             times = torch.arange(states.shape[1], device=states.device, dtype=states.dtype)
             values["history_comfort"] = (
-                ego_is_comfortable_torch(states, times * float(config.interval_s))
+                ego_is_comfortable_torch(states, times * float(config.interval_s), "v1")
                 .all(dim=-1)
                 .to(states.dtype)
             )

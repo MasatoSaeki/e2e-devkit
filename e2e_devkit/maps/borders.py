@@ -55,24 +55,15 @@ def border_lines(data: MapData) -> list[np.ndarray]:
 
 @per_map
 def _native_segments(data: MapData) -> np.ndarray:
-    """Every two-point segment `(S, 2, 2)` of `border_lines`, in map coordinates; shared read-only per map."""
-    lines = [line[:, :2] for line in border_lines(data)]
+    """Every two-point segment `(S, 2, 3)` of `border_lines`, in map coordinates; shared read-only per map."""
+    lines = border_lines(data)
     segments = (
         np.concatenate([np.stack((line[:-1], line[1:]), 1) for line in lines])
         if lines
-        else np.zeros((0, 2, 2))
+        else np.zeros((0, 2, 3))
     )
     segments.flags.writeable = False
     return segments
-
-
-@per_map
-def _native_flat(data: MapData) -> np.ndarray:
-    """Every end of `_native_segments` as a native point `(2S, 3)` on the ground (z = 0); shared read-only per map."""
-    native = _native_segments(data)
-    flat = np.concatenate((native.reshape(-1, 2), np.zeros((native.shape[0] * 2, 1))), 1)
-    flat.flags.writeable = False
-    return flat
 
 
 @per_map
@@ -88,11 +79,13 @@ def border_segments(data: MapData) -> torch.Tensor:
     """Every two-point segment `(S, 2, 2)` of the road-border and curbstone lines of `data`.
 
     The segments are in the world frame of the Scene the map is registered to. Empty without borders.
+    Raises for a tilted registration of a map without observed elevation, as `project_points` does.
     """
-    if not len(_native_segments(data)):
+    native = _native_segments(data)
+    if not len(native):
         return float64(np.zeros((0, 2, 2)))
     return float64(
-        project_points(float64(_native_flat(data)), float64(origin_matrix(data)))
+        project_points(native, origin_matrix(data), has_elevation=data.has_elevation)
     ).reshape(-1, 2, 2)
 
 
