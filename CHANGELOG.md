@@ -185,6 +185,8 @@ What users of the devkit will notice in each release, newest first.
 - `margin` and `lane_goal` take the median of an even number of speeds or headings as the mean of
   the two middle values, not the lower one: a road user near `standing_mps` or
   `oncoming_heading_deg` can change its role.
+- `lane_change` takes the half width of a lane as the median of its points, not the lower of the two
+  middle values. It grows by up to a few centimetres where the width of the lane varies.
 - `proposal_score` with `version: v2` projects time to collision only from the poses whose projection
   ends within the horizon, as NAVSIM v2 does. A plan can no longer fail for a road user it would reach
   after the horizon. It can also lose the exemption of the human penalty filter, when the recorded
