@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from dataclasses import replace
-from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -437,7 +437,7 @@ def test_a_stopped_rank_keeps_its_finished_batches_but_does_not_merge(tmp_path, 
 
     def stopped(rank, world_size, failures, timer):
         failures.append(("a-failed-route", "no plan"))
-        yield from islice(batches(rank, world_size, failures, timer), 2)
+        yield from itertools.islice(batches(rank, world_size, failures, timer), 2)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(source, "batches", stopped)
