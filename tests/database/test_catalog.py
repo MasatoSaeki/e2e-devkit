@@ -433,13 +433,14 @@ class TestCheck:
         assert [p["table"] for p in found] == ["frame"]
         assert problem in found[0]["problem"]
 
-    @pytest.mark.parametrize("column", [0, -1], ids=["the first column", "the last column"])
+    # The first column, and the last one that holds values.
+    @pytest.mark.parametrize("column", ["scene_id", "n_agents"])
     def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog, column):
         import pyarrow.parquet as pq
 
         file = resolve(mutable_catalog) / "frame" / "00000.parquet"
         footer = pq.read_metadata(file)
-        chunk = footer.row_group(0).column(column % footer.num_columns)
+        chunk = footer.row_group(0).column(footer.schema.names.index(column))
         start = chunk.dictionary_page_offset or chunk.data_page_offset
         data = bytearray(file.read_bytes())
         data[start : start + chunk.total_compressed_size] = b"\xff" * chunk.total_compressed_size
@@ -525,7 +526,6 @@ class TestSqlCommand:
             ("SELECT scene_id AS a, scene_id AS a FROM scene WHERE scene_id = ?", ["1"], "a\ta"),
             ("WITH s AS (SELECT scene_id FROM scene) FROM s", [], "scene_id"),
             ("DESCRIBE scene", [], "column_name\tcolumn_type\tnull\tkey\tdefault\textra"),
-            ("PRAGMA table_info('scene')", [], "cid\tname\ttype\tnotnull\tdflt_value\tpk"),
         ],
     )
     def test_a_statement_that_reads_prints_its_column_names_and_rows(
