@@ -22,6 +22,7 @@ from e2e_devkit.common.artifact_io import (
     fingerprint,
     json_value,
     portable_value,
+    published_mode,
     read_config,
     read_csv_rows,
     read_mapping,
@@ -307,3 +308,23 @@ class TestReadConfig:
         path = tmp_path / "a.yaml"
         path.write_text("base: &base {a: 1, b: 2}\nrun:\n  <<: *base\n  b: 3\n")
         assert read_config(path)["run"] == {"a": 1, "b": 3}
+
+
+@pytest.mark.parametrize("mask", [0o002, 0o022, 0o077])
+def test_published_mode_reads_the_umask_without_changing_it(monkeypatch, mask) -> None:
+    """A umask changed even briefly lets another thread create a world-writable file."""
+    previous = os.umask(mask)
+    try:
+        monkeypatch.setattr(os, "umask", lambda _: pytest.fail("the umask was changed"))
+        assert published_mode() == 0o664 & ~mask
+        assert published_mode(0o775) == 0o775 & ~mask
+    finally:
+        monkeypatch.undo()
+        os.umask(previous)
+
+
+def test_published_mode_refuses_a_system_without_proc(monkeypatch) -> None:
+    """Without /proc the publish ends in one line, not a traceback."""
+    monkeypatch.setattr(Path, "read_bytes", lambda _: b"Name:\tpython\n")
+    with pytest.raises(DevkitError, match="/proc/self/status"):
+        published_mode()

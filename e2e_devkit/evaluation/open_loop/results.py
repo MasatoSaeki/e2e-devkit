@@ -8,9 +8,9 @@ import os
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from functools import partial
+from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from e2e_devkit.common.artifact_io import atomic_file, check_stamp, fingerprint, stamp
 from e2e_devkit.common.timestamps import ns_to_s
@@ -34,25 +34,39 @@ def _line(payload: Mapping[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, allow_nan=True) + "\n"
 
 
-def _last_records(path: str | Path) -> dict[str, dict[str, Any]]:
-    """The records of the JSON Lines file ``path`` by case ID, the last line of a case winning.
+def case_lines(rank_directory: str | Path) -> Iterator[tuple[int, dict[str, Any]]]:
+    """The byte offset and the record of each line of one rank's `cases.jsonl`.
 
     A last line without its newline (cut off by an interrupted write) is left out with a warning.
     Any other malformed line is refused, and so is a record of another format or version.
     """
-    lines = Path(path).read_text(encoding="utf-8").split("\n")
-    if lines[-1]:
-        logger.warning("%s: left out its incomplete last line (an interrupted write)", path)
-    records = {}
-    for record in map(json.loads, lines[:-1]):
-        check_stamp(record, CASE_RECORD_FORMAT, CASE_RECORD_VERSION, what=f"a record of {path}")
-        records[record["case_id"]] = record
-    return records
+    path = Path(rank_directory) / CASES
+    offset = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                logger.warning("%s: left out its incomplete last line (an interrupted write)", path)
+                return
+            record = json.loads(line)
+            check_stamp(record, CASE_RECORD_FORMAT, CASE_RECORD_VERSION, what=f"a record of {path}")
+            yield offset, record
+            offset += len(line)
 
 
 def case_records(rank_directory: str | Path) -> dict[str, dict[str, Any]]:
     """The case records of one rank's `cases.jsonl`, by case ID, the last line of a case winning."""
-    return _last_records(Path(rank_directory) / CASES)
+    return {record["case_id"]: record for _, record in case_lines(rank_directory)}
+
+
+def records_at(lines: Iterable[tuple[Path, int]]) -> Iterator[dict[str, Any]]:
+    """The case record at each rank directory and byte offset, one read at a time."""
+    streams: dict[Path, IO[bytes]] = {}
+    with ExitStack() as files:
+        for directory, offset in lines:
+            if directory not in streams:
+                streams[directory] = files.enter_context((directory / CASES).open("rb"))
+            streams[directory].seek(offset)
+            yield json.loads(streams[directory].readline())
 
 
 class ResultWriter:
@@ -66,14 +80,12 @@ class ResultWriter:
         self.cases_path = self.directory / CASES
         self._images: set[str] = set()
         self._pending: list[str] = []
-        self._details: defaultdict[str, dict[str, str]] = defaultdict(dict)
 
     def reset(self) -> None:
         """Empty this rank's case records."""
         self.directory.mkdir(parents=True, exist_ok=True)
         self.cases_path.write_bytes(b"")
         self._images.clear()
-        self._details.clear()
         self._pending.clear()
 
     def flush(self) -> None:
@@ -101,7 +113,7 @@ class ResultWriter:
         return self.directory / "visualization" / name
 
     def write_result(self, result: EvaluationResult, metadata: Mapping[str, Any]) -> None:
-        """Serialize a score once for both durable cases and per-evaluator details."""
+        """Add the record of one scored case to the pending lines."""
         payload = {
             **stamp(CASE_RECORD_FORMAT, CASE_RECORD_VERSION),
             "case_id": result.case_id,
@@ -112,14 +124,11 @@ class ResultWriter:
             "metadata": encode({k: v for k, v in metadata.items() if k != "case_id"}),
         }
         self._pending.append(_line(payload))
-        for name in result.evaluators:
-            self._details[name][result.case_id] = _detail_line(name, payload)
 
     def finish(self) -> None:
-        """Publish the last version of each case, including any visualization outcome."""
+        """Append the pending lines and write the evaluators' details of every case."""
         self.flush()
-        _write_detail_lines(self.directory, {k: v.values() for k, v in self._details.items()})
-        self._details.clear()
+        write_details(self.directory, (record for _, record in case_lines(self.directory)))
 
 
 def stored_results(
@@ -216,28 +225,23 @@ def _detail_line(name: str, record: Mapping[str, Any]) -> str:
 
 
 def write_details(directory: str | Path, records: Iterable[Mapping[str, Any]]) -> None:
-    """Stream each evaluator's rows without retaining a second copy of merged rank data."""
-    groups = defaultdict(list)
-    for record in records:
-        for name in record["evaluators"]:
-            groups[name].append(record)
-    _write_detail_lines(directory, {k: map(partial(_detail_line, k), v) for k, v in groups.items()})
+    """Replace the evaluators' JSONL files, reading ``records`` once, and remove those of others."""
+    root = Path(directory) / "details"
+    paths: set[Path] = set()
+    rows: dict[str, IO[str]] = {}
+    with ExitStack() as files:
+        for record in records:
+            for name in record["evaluators"]:
+                if name not in rows:
+                    path = root / evaluator_directory(name) / "details.jsonl"
+                    rows[name] = files.enter_context(atomic_file(path, mode="w"))
+                    paths.add(path)
+                rows[name].write(_detail_line(name, record))
+    for path in root.glob("*/details.jsonl"):
+        if path not in paths:
+            path.unlink()
 
 
 def evaluator_directory(name: str) -> str:
     """Evaluator labels are display names, not trusted relative paths."""
     return name if name.replace("_", "").replace("-", "").isalnum() else fingerprint(name)
-
-
-def _write_detail_lines(directory: str | Path, groups: Mapping[str, Iterable[str]]) -> None:
-    """Replace evaluator JSONL files and remove details absent from this report."""
-    root = Path(directory) / "details"
-    current_paths = set()
-    for name, lines in groups.items():
-        path = root / evaluator_directory(name) / "details.jsonl"
-        with atomic_file(path, mode="w") as stream:
-            stream.writelines(lines)
-        current_paths.add(path)
-    for path in root.glob("*/details.jsonl"):
-        if path not in current_paths:
-            path.unlink()

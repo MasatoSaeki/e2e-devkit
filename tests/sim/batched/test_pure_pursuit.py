@@ -8,6 +8,7 @@ The Autoware controller's case is this model's own drive, recorded when it began
 
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -162,6 +163,134 @@ def test_a_vehicle_whose_base_link_is_ahead_of_its_rear_axle_pivots_about_the_ax
     )
     np.testing.assert_allclose(_ahead(second, -1.0).numpy(), first.numpy(), atol=1e-9)
     assert float(second_speed[0]) == pytest.approx(float(first_speed[0]))
+
+
+def _from_speed(accel: float, shift: float = 0.0) -> Callable[[float], torch.Tensor]:
+    """Plans of 30 steps, in m ahead of the ego: from its speed at `accel` m/s^2, down to a stop, all poses `shift` m off."""
+
+    def plan(speed: float) -> torch.Tensor:
+        speeds = speed + accel * DT * torch.arange(1, 31, dtype=torch.float64)
+        return shift + DT * speeds.clamp(min=0.0).cumsum(0)
+
+    return plan
+
+
+def _follow(
+    executor: PurePursuitExecutor, speed: float, plan: Callable[[float], torch.Tensor], ticks: int
+) -> list[tuple[float, float]]:
+    """The `(x, speed)` of each tick of an ego at the origin that gets a new plan every tick, with its poses `plan(speed)` `(N,)` m ahead of it."""
+    pose = torch.tensor([[0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    now, history = torch.tensor([speed], dtype=torch.float64), pose.repeat(1, 2, 1)
+    out = []
+    for _ in range(ticks):
+        ahead = plan(float(now[0]))
+        world = torch.zeros(1, len(ahead), 4, dtype=torch.float64)
+        world[..., 0], world[..., 2] = pose[0, 0] + ahead, 1.0
+        step = torch.zeros(1, dtype=torch.long)
+        pose, now = step_executor(executor, pose, now, world, step, history, DT)
+        history = torch.cat((history[:, 1:], pose[:, None]), 1)
+        out.append((float(pose[0, 0]), float(now[0])))
+    return out
+
+
+@pytest.mark.parametrize("longitudinal", ["first_step", "autoware"])
+@pytest.mark.parametrize("offset", [0.03, -0.03])
+def test_a_plan_that_stands_a_few_cm_off_the_ego_does_not_move_it(longitudinal, offset) -> None:
+    """A planner's plan starts a few cm off the ego: when it stands still there, a stopped ego stays where it is."""
+    executor = PurePursuitExecutor(VEHICLE, longitudinal=longitudinal)
+    assert _follow(executor, 0.0, _from_speed(0.0, offset), 20) == [(0.0, 0.0)] * 20
+
+
+def test_an_ego_past_a_plan_that_stands_still_does_not_drive_away_from_it() -> None:
+    """Replanned every tick to the same place, 1 cm behind the ego, it stays; every step to that place would double the distance."""
+    executor = PurePursuitExecutor(VEHICLE)
+    pose = torch.tensor([[0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    world = torch.tensor([-0.01, 0.0, 1.0, 0.0], dtype=torch.float64).expand(1, 30, 4)
+    now, step = torch.zeros(1, dtype=torch.float64), torch.zeros(1, dtype=torch.long)
+    for _ in range(10):
+        pose, now = step_executor(
+            executor, pose, now, world, step, pose[:, None].repeat(1, 2, 1), DT
+        )
+    assert (float(pose[0, 0]), float(now[0])) == (0.0, 0.0)
+
+
+def test_an_ego_that_overshoots_a_braking_plan_stops_where_the_plan_does() -> None:
+    """With an acceleration lag the ego runs past a plan that brakes to a fixed place; it stops there instead of driving on."""
+    executor = PurePursuitExecutor(VEHICLE, accel_lag_s=0.26)
+    way = DT * (5.0 - DT * torch.arange(1, 181, dtype=torch.float64)).clamp(min=0.0).cumsum(0)
+    pose = torch.tensor([[0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    now, step = torch.tensor([5.0], dtype=torch.float64), torch.zeros(1, dtype=torch.long)
+    for tick in range(150):
+        world = torch.zeros(1, 30, 4, dtype=torch.float64)
+        world[..., 0], world[..., 2] = way[tick : tick + 30], 1.0
+        pose, now = step_executor(
+            executor, pose, now, world, step, pose[:, None].repeat(1, 2, 1), DT
+        )
+    assert (float(pose[0, 0]), float(now[0])) == (pytest.approx(float(way[-1]), abs=0.2), 0.0)
+
+
+def test_a_stop_at_2_mps2_brakes_at_less_than_a_strong_brake() -> None:
+    """The last step of a stop looks like an offset and is lost; over 0.5 s the ego still brakes at less than 2.5 m/s^2, the closed loop's strong brake."""
+    driven = _follow(PurePursuitExecutor(VEHICLE), 5.1, _from_speed(-2.0), 40)
+    speeds = torch.tensor([5.1] + [speed for _, speed in driven])
+    assert speeds[-1] == 0.0
+    assert ((speeds[:-5] - speeds[5:]) / (5 * DT)).max() < 2.45
+
+
+def test_a_gentle_start_from_rest_covers_the_plans_first_step() -> None:
+    """At 0.1 m/s^2 from rest every step of the plan is slow, and its first one is shorter than the next, so the ego covers it."""
+    ((x, speed),) = _follow(PurePursuitExecutor(VEHICLE), 0.0, _from_speed(0.1), 1)
+    assert (x, speed) == (pytest.approx(0.001), pytest.approx(0.01))
+
+
+def test_a_plan_that_starts_behind_the_ego_still_gets_it_going() -> None:
+    """Plans that leave a standstill at 1 m/s^2 from 3 cm behind the ego move it at their own pace; waiting for them, it would never start."""
+    driven = _follow(PurePursuitExecutor(VEHICLE), 0.0, _from_speed(1.0, -0.03), 2)
+    assert driven[0] == (pytest.approx(0.02), pytest.approx(0.2))
+    assert driven[1][0] > driven[0][0]
+
+
+def test_an_offset_that_fades_within_the_plan_moves_the_ego_by_the_mean_step_only() -> None:
+    """A plan from 3 cm behind the ego to where it stands moves forward in its first steps; the ego covers its mean step, not these."""
+    fading = -0.03 * torch.exp(-torch.arange(1, 31, dtype=torch.float64) / 3)
+    ((x, _),) = _follow(PurePursuitExecutor(VEHICLE), 0.0, lambda _: fading, 1)
+    assert x == pytest.approx(float(fading[10] - fading[0]) / 10)
+
+
+@pytest.mark.parametrize("speed, covered", [(0.15, 0.015), (0.25, 0.055), (0.5, 0.08)])
+def test_a_plan_faster_than_0_2_mps_is_followed_from_the_ego_to_its_first_pose(
+    speed, covered
+) -> None:
+    """The first tick covers the plan's step and the 3 cm to the plan; behind a slower plan, the step alone."""
+    ((x, now),) = _follow(PurePursuitExecutor(VEHICLE), speed, _from_speed(0.0, 0.03), 1)
+    assert (x, now) == (pytest.approx(covered), pytest.approx(covered / DT))
+
+
+def test_a_plan_of_one_pose_is_driven_to() -> None:
+    """It has no following step, which must not read as a plan that stands still."""
+    driven = _follow(
+        PurePursuitExecutor(VEHICLE), 5.0, lambda speed: _from_speed(0.0)(speed)[:1], 3
+    )
+    assert driven == [(pytest.approx(0.5 * tick), pytest.approx(5.0)) for tick in (1, 2, 3)]
+
+
+def test_a_plan_that_reverses_does_not_drive_the_ego_forwards() -> None:
+    """The step to a plan behind a moving ego has a length, not a sign: the ego stays instead."""
+    plan = -0.05 * torch.arange(1, 31, dtype=torch.float64)
+    assert _follow(PurePursuitExecutor(VEHICLE), 0.0, lambda _: plan, 5) == [(0.0, 0.0)] * 5
+
+
+@pytest.mark.parametrize("stop, x, speed", [(0.4, 0.4, 1.0), (0.2, 0.3, 0.0)])
+def test_a_plan_followed_from_an_earlier_tick_keeps_its_own_steps(stop, x, speed) -> None:
+    """From its fourth pose a plan that stops after 0.4 m still covers its 0.1 m step; one that backs up by 0.1 m leaves the ego standing."""
+    world = torch.zeros(1, 30, 4, dtype=torch.float64)
+    world[0, :3, 0], world[0, 3:, 0], world[..., 2] = torch.tensor([0.1, 0.2, 0.3]), stop, 1.0
+    pose = torch.tensor([[0.3, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    now, step = torch.tensor([1.0], dtype=torch.float64), torch.tensor([3])
+    pose, now = step_executor(
+        PurePursuitExecutor(VEHICLE), pose, now, world, step, pose[:, None].repeat(1, 2, 1), DT
+    )
+    assert (float(pose[0, 0]), float(now[0])) == (pytest.approx(x), pytest.approx(speed))
 
 
 def test_executor_spec_gives_vehicle_models_their_vehicles() -> None:
