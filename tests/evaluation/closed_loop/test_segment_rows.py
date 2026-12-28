@@ -257,27 +257,6 @@ def test_harsh_and_gentle_acceleration_compare_magnitudes_whatever_the_signs() -
     assert not {"quad", "brake_sum", "accel_sum"} & block.keys()
 
 
-@pytest.mark.parametrize("interval_s", [0.1, 0.5])
-def test_the_recorded_acceleration_follows_the_recording_s_frame_interval(
-    interval_s: float,
-) -> None:
-    """A recording speeding up by 1 m/s per frame accelerates at 1 m/s per frame interval, whatever
-    the simulator's tick.
-    """
-    frames = 12
-    results = {
-        "ticks": torch.tensor([5]),
-        "frame_counts": torch.tensor([frames]),
-        "frame_interval_s": torch.tensor([interval_s], dtype=torch.float64),
-        "route_speeds": torch.arange(frames, dtype=torch.float64)[None],
-        "speed": torch.full((1, 5), 5.0, dtype=torch.float64),
-        "teleported": torch.zeros(1, 5, dtype=torch.bool),
-        "deviation_frame": torch.tensor([[4, 5, 5, 6, 6]]),
-    }
-    ((_, _, recorded),) = gt_speed_ticks(results, 0.1)
-    assert recorded.tolist() == pytest.approx([1.0 / interval_s] * 5)
-
-
 def test_a_rounded_30_hz_interval_smooths_the_recorded_acceleration_over_the_same_frames() -> None:
     """0.2 s are six frames, whether 1/30 s was stored rounded down or up."""
     speeds = np.repeat([0.0, 5.0], 16)
@@ -297,6 +276,27 @@ def test_the_recorded_acceleration_is_smoothed_over_a_time_not_a_number_of_frame
         dt: np.flatnonzero(recorded_accelerations(speeds, dt) > 1e-6).tolist() for dt in (0.1, 0.5)
     }
     assert reached == {0.1: [5, 6, 7, 8, 9, 10], 0.5: [7, 8]}
+
+
+@pytest.mark.parametrize("interval_s", [0.1, 0.5])
+def test_the_recorded_acceleration_follows_the_recording_s_frame_interval(
+    interval_s: float,
+) -> None:
+    """A recording speeding up by 1 m/s per frame accelerates at 1 m/s per frame interval, whatever
+    the simulator's tick.
+    """
+    frames = 12
+    results = {
+        "ticks": torch.tensor([5]),
+        "frame_counts": torch.tensor([frames]),
+        "frame_interval_s": torch.tensor([interval_s], dtype=torch.float64),
+        "route_speeds": torch.arange(frames, dtype=torch.float64)[None],
+        "speed": torch.full((1, 5), 5.0, dtype=torch.float64),
+        "teleported": torch.zeros(1, 5, dtype=torch.bool),
+        "deviation_frame": torch.tensor([[4, 5, 5, 6, 6]]),
+    }
+    ((_, _, recorded),) = gt_speed_ticks(results, 0.1)
+    assert recorded.tolist() == pytest.approx([1.0 / interval_s] * 5)
 
 
 def _segment_row(heading_cos: float = 1.0, max_steps: int = 200) -> tuple[dict, dict]:
