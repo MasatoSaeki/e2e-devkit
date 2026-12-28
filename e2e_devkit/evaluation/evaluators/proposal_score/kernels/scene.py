@@ -8,6 +8,7 @@ the arrays: it is the only part that knows a device or a dtype.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 import torch
 
@@ -24,44 +25,17 @@ class MapTensors:
     lane_indices: torch.Tensor  # exact LANE polygons
     on_route_lane_indices: torch.Tensor
     intersection_indices: torch.Tensor  # for the TTC rear-axle layer test
-    # [L, 4] = (min_x, min_y, max_x, max_y) per polygon, for the exact
-    # reach-bbox prefilter: a polygon can only influence containment of a
-    # point it contains, so polygons whose bbox misses the tested points'
-    # bbox are droppable with no effect on any mask.
-    bboxes: torch.Tensor | None = None
+    bboxes: torch.Tensor  # [L, 4] = (min_x, min_y, max_x, max_y) per polygon
     # Compact parent-lane indices [Ll] and group count, prepared once per map.
     lane_groups: tuple[torch.Tensor, int] | None = None
 
-    def restricted_to(self, keep: torch.Tensor) -> "MapTensors":
-        """A copy containing only polygons selected by boolean ``keep`` [L]."""
 
-        kept_index = keep.nonzero(as_tuple=False).squeeze(-1)
-        remap = torch.full((keep.shape[0],), -1, dtype=torch.long, device=keep.device)
-        remap[kept_index] = torch.arange(kept_index.shape[0], device=keep.device, dtype=torch.long)
-
-        def _group(indices: torch.Tensor) -> torch.Tensor:
-            if indices.numel() == 0:
-                return indices
-            mapped = remap[indices]
-            return mapped[mapped >= 0]
-
-        lane_groups = None
-        if self.lane_groups is not None:
-            parents, groups = torch.unique(
-                self.lane_groups[0][keep[self.lane_indices]], return_inverse=True
-            )
-            lane_groups = (groups, len(parents))
-
-        return MapTensors(
-            edge_starts=self.edge_starts[kept_index],
-            edge_ends=self.edge_ends[kept_index],
-            drivable_area_indices=_group(self.drivable_area_indices),
-            lane_indices=_group(self.lane_indices),
-            on_route_lane_indices=_group(self.on_route_lane_indices),
-            intersection_indices=_group(self.intersection_indices),
-            bboxes=None if self.bboxes is None else self.bboxes[kept_index],
-            lane_groups=lane_groups,
-        )
+def items_by_map(maps: Sequence[MapTensors]) -> list[list[int]]:
+    """The item indices of each distinct map; Scenes of one fixed map share its edges and differ only in their routes."""
+    items: dict[int, list[int]] = {}
+    for index, item_map in enumerate(maps):
+        items.setdefault(id(item_map.edge_starts), []).append(index)
+    return list(items.values())
 
 
 def track_tensors_from_arrays(

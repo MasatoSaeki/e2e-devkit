@@ -23,7 +23,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from e2e_devkit.common.artifact_io import fingerprint
 from e2e_devkit.common.launch import input_record
-from e2e_devkit.common.timestamps import grid_steps, s_to_ns
+from e2e_devkit.common.timestamps import s_to_ns
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
 from e2e_devkit.common.validation import require_float, require_mapping
 from e2e_devkit.data.t4.datalists import AnchorDataList, RangeDataList, list_snapshot
@@ -32,7 +32,7 @@ from e2e_devkit.data.t4.stored import NO_SENSORS, SensorRequest, StoredScene
 from e2e_devkit.drivers.contract import Closes, Driver
 from e2e_devkit.evaluation.closed_loop.judging import RowScene, judge_rollout
 from e2e_devkit.evaluation.closed_loop.label_repair import repair_labels
-from e2e_devkit.evaluation.closed_loop.mining import LabelRules, MiningRules, mined_records
+from e2e_devkit.evaluation.closed_loop.mining import MiningRules, mined_records
 from e2e_devkit.evaluation.closed_loop.summary import Route
 from e2e_devkit.evaluation.runtime.bisect import split_on_failure
 from e2e_devkit.geometry.angles import unwrap_yaws, xy_yaw_to_xy_cos_sin
@@ -219,7 +219,7 @@ class SceneInput:
             "components": fingerprint(require_mapping(self.scope, "scope")),
         }
         if self.mining is not None and self.mining.label is not None:
-            self.label_steps(self.mining.label)
+            self.mining.label.steps(self.frame_interval_ns)
 
     @property
     def dataset(self) -> RangeIndex:
@@ -239,14 +239,6 @@ class SceneInput:
         if self.episode_s is None:
             raise ValueError("an anchor data list requires episode_s")
         return episode_frames(self.episode_s, self.frame_interval_ns)
-
-    def label_steps(self, label: LabelRules) -> int:
-        """The frames of a label of ``label``: its horizon on the input's frame grid, else ValueError."""
-        return grid_steps(
-            s_to_ns(label.horizon_s),
-            self.frame_interval_ns,
-            "mining.label.horizon_s",
-        )
 
     @property
     def history_frames(self) -> int:
@@ -381,7 +373,7 @@ class SceneInput:
                 self.mining,
                 self.mining.label,
                 self.history_frames,
-                self.label_steps(self.mining.label),
+                self.mining.label.steps(self.frame_interval_ns),
                 config.dt,
                 self.device,
             )

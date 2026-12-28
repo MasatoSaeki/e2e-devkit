@@ -80,7 +80,7 @@ def recorded_job(output, times=(0,), driver="Driver"):
 def test_a_recording_is_kept_and_an_empty_one_does_not_block_the_next_run(tmp_path):
     from e2e_devkit.evaluation.open_loop import job
 
-    with pytest.raises(AttributeError, match="Missing"):
+    with pytest.raises(ValueError, match="Missing"):
         job.run(recorded_job(tmp_path, driver="Missing"))
     # The failed run recorded nothing. This one stops at its second case.
     with pytest.raises(ValueError, match="duplicate case"):

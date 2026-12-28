@@ -3,23 +3,20 @@
 
 """Torch port of ego-area classification, DAC and DDC.
 
-Containment is computed exactly on the GPU with ``geometry.polygons.points_in_polygons``
-(an even-odd ray cast per (point, polygon) pair) instead of shapely's STRtree -- at
-oracle scale (~10k proposal corners x ~200 polygons x ~100 edges) that is a small
-batched tensor op.  Interior points agree with shapely's ``within``; points exactly on
-a boundary are the only divergence surface, and those flips are what the
-CPU-judge harness measures.
+Containment is exact, by ``geometry.polygons.polygons_containing`` (an even-odd ray cast of every
+corner against the polygons whose bounding box holds it) instead of shapely's STRtree.  Interior
+points agree with shapely's ``within``; points exactly on a boundary are the only divergence
+surface, and those flips are what the CPU-judge harness measures.
 
-The mask logic below mirrors ``PDMScorer._calculate_ego_area``,
-``_calculate_drivable_area_compliance`` and
-``_calculate_driving_direction_compliance`` line for line.
+The flags are those of ``PDMScorer._calculate_ego_area``, read from the (corner, polygon) pairs
+instead of from a mask over every pair, so many plans on one map are one call.
 """
 
 from __future__ import annotations
 
 import torch
 
-from e2e_devkit.geometry.polygons import points_in_polygons
+from e2e_devkit.geometry.polygons import polygons_containing
 
 
 def ego_areas_torch(
@@ -29,34 +26,38 @@ def ego_areas_torch(
     drivable_area_indices: torch.Tensor,  # [Ld] long (ROADBLOCK-group polygons)
     lane_indices: torch.Tensor,  # [Ll] long (exact LANE polygons)
     lane_groups: tuple[torch.Tensor, int] | None = None,  # [Ll] group indices, group count
+    bounds: torch.Tensor | None = None,  # [L, 4] the polygons' (min_x, min_y, max_x, max_y)
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """(multiple_lanes, non_drivable), each [N, T] bool."""
 
-    n_proposals, n_time = corners.shape[:2]
-    corner_points = corners.reshape(-1, 2)
-    corner_hits = points_in_polygons(
-        corner_points[None], edge_starts[:, None], edge_ends[:, None]
+    n_steps = corners.shape[0] * corners.shape[1]
+    corner, polygon = polygons_containing(
+        corners.flatten(1, 2), edge_starts, edge_ends, bounds=bounds
     )
-    corner_hits = corner_hits.reshape(-1, n_proposals, n_time, 4)  # [L, N, T, 4]
-    corner_hits = corner_hits.permute(1, 2, 0, 3)  # [N, T, L, 4]
 
-    lane_hits = corner_hits[:, :, lane_indices]  # [N, T, Ll, 4]
-    if lane_groups is not None:
-        groups, group_count = lane_groups
-        # CUDA scatter amax supports uint8, but not bool.
-        grouped_hits = torch.zeros(
-            (*lane_hits.shape[:2], group_count, 4), dtype=torch.uint8, device=lane_hits.device
-        )
-        grouped_hits.scatter_reduce_(
-            2, groups[None, None, :, None].expand_as(lane_hits), lane_hits.to(torch.uint8), reduce="amax"
-        )
-        lane_hits = grouped_hits.bool()
-    multiple_lanes = (lane_hits.sum(dim=-1) > 0).sum(dim=-1) > 1
-    not_single_lane = (lane_hits.sum(dim=-1) != 4).all(dim=-1)
-    in_multiple_lanes = multiple_lanes & not_single_lane
+    groups, n_lanes = (
+        (torch.arange(len(lane_indices), device=corners.device), len(lane_indices))
+        if lane_groups is None
+        else lane_groups
+    )
+    n_lanes = max(1, n_lanes)
+    lane_of = torch.full((edge_starts.shape[0],), -1, dtype=torch.long, device=corners.device)
+    lane_of[lane_indices] = groups
+    lane = lane_of[polygon]
+    # A corner counts once per lane, in however many pieces of the lane it lies.
+    held = torch.unique((corner * n_lanes + lane)[lane >= 0])
+    step_lane, held_corners = torch.unique(
+        held // n_lanes // 4 * n_lanes + held % n_lanes, return_counts=True
+    )
+    step = step_lane // n_lanes
+    in_one_lane = torch.zeros(n_steps, dtype=torch.bool, device=corners.device)
+    in_one_lane[step[held_corners == 4]] = True
+    in_multiple_lanes = (torch.bincount(step, minlength=n_steps) > 1) & ~in_one_lane
 
-    drivable_hits = corner_hits[:, :, drivable_area_indices]  # [N, T, Ld, 4]
-    corner_covered = drivable_hits.sum(dim=-2) > 0  # [N, T, 4]
-    non_drivable = corner_covered.sum(dim=-1) < 4
+    drivable = torch.zeros(edge_starts.shape[0], dtype=torch.bool, device=corners.device)
+    drivable[drivable_area_indices] = True
+    covered = torch.zeros(n_steps * 4, dtype=torch.bool, device=corners.device)
+    covered[corner[drivable[polygon]]] = True
+    non_drivable = ~covered.reshape(-1, 4).all(dim=-1)
 
-    return in_multiple_lanes, non_drivable
+    return in_multiple_lanes.reshape(corners.shape[:2]), non_drivable.reshape(corners.shape[:2])

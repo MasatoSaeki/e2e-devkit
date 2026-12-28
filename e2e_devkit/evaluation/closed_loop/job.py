@@ -20,6 +20,7 @@ import yaml
 
 from e2e_devkit.common.artifact_io import (
     fingerprint,
+    json_value,
     read_csv_rows,
     stamp,
     write_csv_atomic,
@@ -27,7 +28,7 @@ from e2e_devkit.common.artifact_io import (
     write_text_atomic,
 )
 from e2e_devkit.common.devices import resolve_device
-from e2e_devkit.common.errors import DevkitError
+from e2e_devkit.common.errors import DevkitError, from_settings, refusing
 from e2e_devkit.common.launch import (
     RankInfo,
     check_input_coverage,
@@ -41,6 +42,7 @@ from e2e_devkit.common.validation import (
     require_float,
     require_int,
     require_mapping,
+    require_path_text,
     require_rank,
 )
 from e2e_devkit.data.t4.datalists import (
@@ -127,7 +129,12 @@ class PassRules:
         if unknown:
             raise ValueError(f"pass_conditions has unknown keys {sorted(unknown)}")
         default = require_mapping(spec.get("default", {}), "pass_conditions default")
-        groups = require_mapping(spec.get("groups", {}), "pass_conditions groups")
+        groups = {
+            name: require_mapping(values, f"pass_conditions groups.{name}")
+            for name, values in require_mapping(
+                spec.get("groups", {}), "pass_conditions groups"
+            ).items()
+        }
         for values in (default, *groups.values()):
             if set(values) - set(PASS_CHECKS):
                 raise ValueError(f"unknown pass checks {sorted(set(values) - set(PASS_CHECKS))}")
@@ -225,7 +232,7 @@ def run_rank(
         for job, row in zip(batch.jobs, rows, strict=True):
             row["passed"] = passes(row, rules.of(job.group))
             row["group"] = job.key
-        _append_lines(segments, rows)
+        _append_lines(segments, rows, allow_nan=False)
         _append_lines(tdigests, (side for side in sidecars if len(side) > 1))
         if source.mining is not None:
             _append_lines(mined, batch.mined)
@@ -359,13 +366,13 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         summary["mpd"] = mpd(mined)
     if labels:
         profile, samples = _mined_samples(rank_dirs, mined)
+    segments = "".join(json.dumps(r, default=float, allow_nan=False) + "\n" for r in rows)
+    json.dumps(summary, allow_nan=False)
     scope = records[0]["scope"]
     output_dir.mkdir(parents=True, exist_ok=True)
     if not any(in_place):
         _publish_traces(traces, output_dir)
-    write_text_atomic(
-        output_dir / "segments.jsonl", "".join(json.dumps(r, default=float) + "\n" for r in rows)
-    )
+    write_text_atomic(output_dir / "segments.jsonl", segments)
     write_text_atomic(
         output_dir / "tdigests.jsonl",
         "".join(json.dumps(s, default=float) + "\n" for s in sidecars),
@@ -379,7 +386,7 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         _merge_mined_scenes(rank_dirs, output_dir, profile, samples)
     else:
         _remove_tree(output_dir / MINED_SCENES)
-    write_json_atomic(output_dir / "summary.json", summary, sort_keys=False)
+    write_json_atomic(output_dir / "summary.json", summary, sort_keys=False, allow_nan=False)
     write_json_atomic(
         output_dir / "run.json",
         {
@@ -461,9 +468,13 @@ def _merge_mined_scenes(
     writer.finish()
 
 
-def _append_lines(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+def _append_lines(
+    path: Path, records: Iterable[Mapping[str, Any]], *, allow_nan: bool = True
+) -> None:
     """Append ``records`` to a JSON-lines file."""
-    text = "".join(json.dumps(record, default=float) + "\n" for record in records)
+    text = "".join(
+        json.dumps(record, default=float, allow_nan=allow_nan) + "\n" for record in records
+    )
     with path.open("a", encoding="utf-8") as stream:
         stream.write(text)
 
@@ -480,7 +491,7 @@ def _input_data_list(
     spec: Mapping[str, Any], simulator: Mapping[str, Any]
 ) -> AnchorDataList | RangeDataList:
     """The data list of the input, restricted to the rows the job runs."""
-    data_list = load_data_list(spec["data_list"])
+    data_list = load_data_list(require_path_text(spec["data_list"], "input.data_list"))
     if isinstance(data_list, RangeDataList):
         if "episode_s" in simulator or "center_stride" in spec:
             raise ValueError("explicit ranges already define starts and lengths")
@@ -565,54 +576,73 @@ def _simulator_configs(simulator: Mapping[str, Any], modes: set[str]) -> dict[st
 def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, PassRules]:
     """The input and pass rules a job config describes.
 
-    The config keys are those of ``docs/examples/closed_loop.yaml``, which a test keeps complete.
+    The config keys are those of ``docs/examples/closed_loop.yaml``, which a test keeps complete. The
+    whole config is read before the driver is built, so a mistake in it is refused before a model loads.
     """
-    config = require_mapping(config, "the job config")
-    if set(config) - CONFIG_KEYS:
-        raise ValueError(f"unknown job config keys {sorted(set(config) - CONFIG_KEYS)}")
-    spec = require_mapping(config.get("input"), "input")
-    if set(spec) - INPUT_KEYS:
-        raise ValueError(f"unknown input keys {sorted(set(spec) - INPUT_KEYS)}")
-    simulator = require_mapping(config.get("simulator", {}), "simulator")
-    if set(simulator) - SIMULATOR_KEYS:
-        raise ValueError(f"unknown simulator keys {sorted(set(simulator) - SIMULATOR_KEYS)}")
-    mode = simulator.get("perception_mode", PERCEPTION_MODES[0])
-    if mode not in PERCEPTION_MODES:
-        raise ValueError(f"perception_mode must be one of {PERCEPTION_MODES}")
-    target = resolve_device(device)
-    executor_spec = config.get("executor")
-    rules = PassRules.read(config.get("pass_conditions"))
-    mining = MiningRules.read(config["mining"]) if "mining" in config else None
-    episode_s = (
-        require_float(simulator["episode_s"], "episode_s", minimum=0.0, inclusive=False)
-        if "episode_s" in simulator
-        else None
-    )
-    if "data_list" not in spec:
-        raise ValueError("input needs a data_list")
-    if not config.get("driver"):
-        raise ValueError("a data_list input takes a driver")
-    driver_spec = require_mapping(config["driver"], "driver")
-    data_list = _input_data_list(spec, simulator)
-    named = _named_modes(data_list, simulator)
-    modes = named or {mode}
-    sims = _simulator_configs(simulator, modes)
+    with refusing("the job config"):
+        config = require_mapping(config, "the job config")
+        if set(config) - CONFIG_KEYS:
+            raise ValueError(f"unknown job config keys {sorted(set(config) - CONFIG_KEYS)}")
+        spec = require_mapping(config.get("input"), "input")
+        if set(spec) - INPUT_KEYS:
+            raise ValueError(f"unknown input keys {sorted(set(spec) - INPUT_KEYS)}")
+        simulator = require_mapping(config.get("simulator", {}), "simulator")
+        if set(simulator) - SIMULATOR_KEYS:
+            raise ValueError(f"unknown simulator keys {sorted(set(simulator) - SIMULATOR_KEYS)}")
+        mode = simulator.get("perception_mode", PERCEPTION_MODES[0])
+        if mode not in PERCEPTION_MODES:
+            raise ValueError(f"perception_mode must be one of {PERCEPTION_MODES}")
+        target = resolve_device(device)
+        rules = PassRules.read(config.get("pass_conditions"))
+        episode_s = (
+            require_float(simulator["episode_s"], "episode_s", minimum=0.0, inclusive=False)
+            if "episode_s" in simulator
+            else None
+        )
+        if "data_list" not in spec:
+            raise ValueError("input needs a data_list")
+        if not config.get("driver"):
+            raise ValueError("a data_list input takes a driver")
+        driver_spec = require_mapping(config["driver"], "driver")
+        data_list = _input_data_list(spec, simulator)
+        named = _named_modes(data_list, simulator)
+        modes = named or {mode}
+        sims = _simulator_configs(simulator, modes)
+        executor = from_settings(
+            ExecutorSpec, require_mapping(config.get("executor") or {}, "executor"), "executor"
+        )
+        named_perturbations = config.get("perturbations") or [{}]
+        if not isinstance(named_perturbations, Sequence):
+            raise ValueError("perturbations must be a list")
+        perturbations = tuple(
+            from_settings(Perturbation, require_mapping(p, "perturbations item"), "perturbations")
+            for p in named_perturbations
+        )
+        batch_size = require_int(
+            spec.get("batch_size", SceneInput.batch_size), "batch_size", minimum=1
+        )
+        mining = MiningRules.read(config["mining"]) if "mining" in config else None
+        if mining is not None and mining.label is not None:
+            index = (
+                data_list.range_index if isinstance(data_list, RangeDataList) else data_list.dataset
+            )
+            mining.label.steps(index.interval_ns)
+        identity = inference_identity(driver_spec)
     built = build_driver(driver_spec, device=str(target))
     sensors = built.sensors
-    executor = ExecutorSpec(**require_mapping(executor_spec or {}, "executor"))
-    perturbations = tuple(
-        Perturbation(**require_mapping(p, "perturbations item"))
-        for p in config.get("perturbations") or [{}]
-    )
     scope = {
         "driver": dict(driver_spec),
-        "inference_identity": inference_identity(
-            driver_spec,
-            source={
-                "history_frames": built.requirements.history_frames,
-                "sensors": sensors.__dict__,
-            },
-        ),
+        "inference_identity": {
+            **identity,
+            "source": json_value(
+                {
+                    "history_frames": built.requirements.history_frames,
+                    "sensors": sensors.__dict__,
+                },
+                what="inference identity",
+                require_finite=True,
+            ),
+        },
         "executor": _executor_scope(executor),
         "center_stride": spec.get("center_stride"),
         "max_rows": spec.get("max_rows"),
@@ -627,9 +657,7 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
         sensors,
         executor,
         perturbations,
-        batch_size=require_int(
-            spec.get("batch_size", SceneInput.batch_size), "batch_size", minimum=1
-        ),
+        batch_size=batch_size,
         scope=scope,
         mining=mining,
     )

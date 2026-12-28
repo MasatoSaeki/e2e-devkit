@@ -22,7 +22,8 @@ as ``enable_logging``, as reading.
 from __future__ import annotations
 
 import logging
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Union
 
@@ -78,6 +79,18 @@ def _bind(params: _Params) -> Any:
     """:return: parameters in the shape DuckDB wants."""
 
     return dict(params) if isinstance(params, Mapping) else list(params)
+
+
+@contextmanager
+def _refusing_statement() -> Iterator[None]:
+    """A statement DuckDB refuses, before it runs or while its rows are read, is refused with the first line of the error."""
+
+    import duckdb
+
+    try:
+        yield
+    except duckdb.Error as error:
+        raise DevkitError(str(error).partition("\n")[0]) from error
 
 
 #: Only ``agent_box`` is partitioned, so only it needs hive parsing.
@@ -194,12 +207,14 @@ class Catalog:
             )
         return self._db.execute(statements[0], _bind(params))
 
+    @_refusing_statement()
     def select(self, statement: str, params: _Params = ()) -> tuple[list[str], list[tuple]]:
         """:return: the column names and the rows of ``statement``, from one run of it."""
 
         cursor = self._run(statement, params)
         return [description[0] for description in cursor.description], cursor.fetchall()
 
+    @_refusing_statement()
     def rows(self, statement: str, params: _Params = ()) -> list[dict]:
         """Run a statement and return dict rows.
 
@@ -217,6 +232,7 @@ class Catalog:
         rows = self.rows(statement, params)
         return rows[0] if rows else None
 
+    @_refusing_statement()
     def sql(self, statement: str, params: _Params = ()) -> list[tuple]:
         """Run a statement and return its rows.
 

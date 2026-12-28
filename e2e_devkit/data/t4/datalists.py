@@ -41,7 +41,7 @@ from e2e_devkit.common.artifact_io import (
     write_json_atomic,
     write_text_atomic,
 )
-from e2e_devkit.common.errors import DevkitError
+from e2e_devkit.common.errors import DevkitError, refusing
 from e2e_devkit.common.parallel import parallel_map
 from e2e_devkit.common.provenance import build_provenance
 from e2e_devkit.common.validation import (
@@ -147,7 +147,8 @@ class RangeDataList(T4DataList[RangeRef]):
     @classmethod
     def load(cls, path: str | Path) -> RangeDataList:
         path = Path(path).resolve()
-        return cls.from_spec(_read_data_list_spec(path), path)
+        with refusing(path):
+            return cls.from_spec(_read_data_list_spec(path), path)
 
     @classmethod
     def from_spec(cls, spec: Mapping, path: Path) -> RangeDataList:
@@ -339,7 +340,8 @@ class AnchorDataList(T4DataList[Row]):
     @classmethod
     def load(cls, path: str | Path) -> AnchorDataList:
         path = Path(path).resolve()
-        return data_list_from_spec(_read_data_list_spec(path), path)
+        with refusing(path):
+            return data_list_from_spec(_read_data_list_spec(path), path)
 
     def map_key(self, scene: str) -> str | None:
         return self.dataset[scene].get("map_id")
@@ -660,10 +662,11 @@ def _require_centres_in_scenes(
 def load_data_list(path: str | Path) -> AnchorDataList | RangeDataList:
     """Resolve a compact recording list or a list of indexed Scene spans."""
     path = Path(path).resolve()
-    spec = _read_data_list_spec(path)
-    if spec["format"] == RANGE_LIST_FORMAT:
-        return RangeDataList.from_spec(spec, path)
-    return data_list_from_spec(spec, path)
+    with refusing(path):
+        spec = _read_data_list_spec(path)
+        if spec["format"] == RANGE_LIST_FORMAT:
+            return RangeDataList.from_spec(spec, path)
+        return data_list_from_spec(spec, path)
 
 
 #: Row-address blocks serialized separately from selection metadata.

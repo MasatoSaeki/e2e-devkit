@@ -29,7 +29,6 @@ LIDAR = "#7b8794"
 #: One colour per compared model, in order: a plan in a picture of several models.
 SERIES = ("#d95926", "#3987e5", "#56bd6a", "#c484e0")
 NOTES_EDGE = "#90a4ae"
-DISTANCE_LINE = "#263238"
 NEIGHBOR_LINE = "#c62828"
 PEDESTRIAN = "#7e57c2"
 BICYCLE = "#26c6da"
@@ -92,11 +91,10 @@ class Font:
 
 @dataclass(frozen=True)
 class RenderOptions:
-    """The square viewport half width around the ego, the grid step and whether to draw the axes."""
+    """The square viewport's half width around the ego (None: the payload's) and the grid step."""
 
-    view_half_m: float = VIEW_HALF_M
+    view_half_m: float | None = None
     grid_m: float = 20.0
-    axes: bool = True
 
 
 def agent_color(label: int, key: str) -> str:

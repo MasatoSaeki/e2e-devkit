@@ -97,8 +97,7 @@ class PilCanvas:
         self.west, self.north = payload.ego.x - half, payload.ego.y + half
         self.half = half
         self.box = (self.x0, self.y0, self.x0 + plot, self.y0 + plot)
-        if options.axes:
-            self._axes()
+        self._axes()
         self._scene: Image.Image | None = self.image.copy()
         self.draw = self.blend = ImageDraw.Draw(self._scene, "RGBA")
 
@@ -321,8 +320,7 @@ class PilCanvas:
     def finish(self) -> None:
         """Put the scene on the page and draw the box outline and axis titles over it."""
         self._paste_scene()
-        if self.options.axes:
-            self._frame_and_titles()
+        self._frame_and_titles()
 
     def output(self) -> Image.Image:
         """The image at output size."""
