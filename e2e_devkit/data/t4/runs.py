@@ -150,11 +150,11 @@ def expand_runs(runs: Sequence[Sequence[int]] | np.ndarray) -> Tuple[np.ndarray,
     counts = (stop - start + step - 1) // step
     if np.any(counts <= 0):
         raise ValueError("data-list run must cover at least one centre")
-    scene_idx = np.repeat(table[:, 0].astype(np.int32), counts)
     last = start + (counts - 1) * step
     limits = np.iinfo(np.int32)
     if start.min() < limits.min or last.max() > limits.max:
         raise OverflowError("data-list centres must fit int32")
+    scene_idx = np.repeat(table[:, 0].astype(np.int32), counts)
     # Neighbouring centres differ by their run's step, except at a run's first row, which jumps
     # there from the last centre of the run before; the running sum of these is every centre.
     centre = np.repeat(step.astype(np.int32), counts)

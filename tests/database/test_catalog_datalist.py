@@ -51,8 +51,8 @@ def _from_catalog(catalog, *, where=None, **settings):
     return build_catalog_data_list(catalog, config, where=where).rows
 
 
-@pytest.mark.parametrize(("where", "pools"), [("scene_dir LIKE '%scene-001'", []), (None, [3])])
-def test_a_list_starts_no_more_workers_than_it_reads_scenes(built, monkeypatch, where, pools):
+@pytest.mark.parametrize(("scenes", "pools"), [(4, []), (5, [2])])
+def test_a_list_starts_a_worker_per_four_scenes(tmp_path, monkeypatch, scenes, pools):
     from concurrent.futures import ThreadPoolExecutor
 
     from e2e_devkit.database.catalog import datalist as datalist_module
@@ -63,9 +63,12 @@ def test_a_list_starts_no_more_workers_than_it_reads_scenes(built, monkeypatch, 
         "process_pool",
         lambda workers: sizes.append(workers) or ThreadPoolExecutor(workers),
     )
+    for index in range(scenes):
+        make_scene(tmp_path / "root", name=f"scene-{index}")
+    build(tmp_path / "root", tmp_path / "catalog", workers=1)
     config = DataListBuildConfig(camera_names=["none"], temporal=DEFAULT_TEMPORAL_SPEC)
-    listing = build_catalog_data_list(built[1], config, where=where, workers=8)
-    assert listing.rows and sizes == pools
+    listing = build_catalog_data_list(tmp_path / "catalog", config, workers=8)
+    assert len(listing.scene_dirs) == scenes and sizes == pools
 
 
 class TestTheCatalogBuild:

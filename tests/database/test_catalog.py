@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import stat
@@ -974,7 +975,7 @@ class TestBoundedBuild:
 
     @pytest.mark.parametrize(("scenes", "pools"), [(1, []), (3, [3])])
     def test_a_build_starts_no_more_workers_than_it_has_scenes(
-        self, tmp_path, monkeypatch, scenes, pools
+        self, tmp_path, monkeypatch, caplog, scenes, pools
     ):
         from concurrent.futures import ThreadPoolExecutor
 
@@ -988,8 +989,10 @@ class TestBoundedBuild:
         )
         for index in range(scenes):
             make_scene(tmp_path / "root", name=f"scene-{index}")
-        build(tmp_path / "root", tmp_path / "catalog", workers=8)
+        with caplog.at_level(logging.INFO):
+            build(tmp_path / "root", tmp_path / "catalog", workers=8)
         assert sizes == pools
+        assert f"scanning {scenes} scenes with {scenes} worker(s)" in caplog.text
 
     def test_an_oversized_iterable_flushes_incrementally(self, tmp_path, monkeypatch):
         import pyarrow as pa
