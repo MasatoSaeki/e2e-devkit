@@ -86,15 +86,6 @@ def interval_to_ns(seconds: float) -> int:
     return interval_ns
 
 
-def whole_steps(duration_ns: int, step_ns: int) -> int | None:
-    """The number of `step_ns` steps in `duration_ns`, at least one: the one grid check.
-
-    None when `duration_ns` is not within `GRID_TOLERANCE_NS` of a multiple of `step_ns`.
-    """
-    steps = round(duration_ns / step_ns)
-    return steps if steps >= 1 and abs(duration_ns - steps * step_ns) <= GRID_TOLERANCE_NS else None
-
-
 def span_steps(span_s: Any, step_ns: int, rint: Callable[[Any], Any] = round) -> Any:
     """The steps of `step_ns` in a time span or horizon [s]: the one rounding of both.
 
@@ -102,6 +93,15 @@ def span_steps(span_s: Any, step_ns: int, rint: Callable[[Any], Any] = round) ->
     3.15 / 0.1 is below 31.5. For a float64 tensor of spans, `rint` is `torch.round`; NaN stays NaN.
     """
     return rint(rint(span_s * NS_PER_S) / step_ns)
+
+
+def whole_steps(duration_ns: int, step_ns: int) -> int | None:
+    """The number of `step_ns` steps in `duration_ns`, at least one: the one grid check.
+
+    None when `duration_ns` is not within `GRID_TOLERANCE_NS` of a multiple of `step_ns`.
+    """
+    steps = round(duration_ns / step_ns)
+    return steps if steps >= 1 and abs(duration_ns - steps * step_ns) <= GRID_TOLERANCE_NS else None
 
 
 def grid_steps(duration_ns: int, step_ns: int, name: str = "duration") -> int:
