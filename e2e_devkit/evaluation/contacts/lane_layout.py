@@ -207,16 +207,13 @@ class LaneLayout:
             return same
         # A centre exactly on the seam of two lanelets lies under neither (``within``).
         boxes, lanes = self.index.query(centres, predicate="covered_by")
-        for box, index in zip(boxes.tolist(), lanes.tolist(), strict=True):
-            if same[box]:
-                continue
-            lane_id = self.ids[index]
-            if not self._runs(lane_id, centres[box], headings[box]):
-                continue
-            vertices = shapely.points(native[box])
-            same[box] = any(
-                shapely.covers(chain, vertices).all() for chain in self._wide(lane_id, tolerance_m)
-            )
+        running = self._runs(lanes, centres[boxes], headings[boxes])
+        boxes, lanes = boxes[running], lanes[running]
+        vertices = shapely.points(native)
+        for index in np.unique(lanes):  # per lanelet under the boxes, not per box
+            under = boxes[lanes == index]
+            for chain in self._wide(self.ids[index], tolerance_m):
+                same[under] |= shapely.covers(chain, vertices[under]).all(axis=1)
         return same
 
     def enters_way(
@@ -233,12 +230,10 @@ class LaneLayout:
         if not self.ids or not len(native):
             return enters
         hits, lanes = self.index.query(boxes, predicate="intersects")
-        for box, index in zip(hits.tolist(), lanes.tolist(), strict=True):
-            if enters[box]:
-                continue
-            lane_id = self.ids[index]
-            if self._runs(lane_id, centres[box], headings[box]):
-                enters[box] = shapely.intersects(boxes[box], self._narrow(lane_id, tolerance_m))
+        running = self._runs(lanes, centres[hits], headings[hits])
+        hits, lanes = hits[running], lanes[running]
+        narrow = [self._narrow(self.ids[index], tolerance_m) for index in lanes]
+        enters[hits[shapely.intersects(boxes[hits], narrow)]] = True
         return enters
 
     def _map_headings(self, yaw: npt.ArrayLike) -> torch.Tensor:
@@ -246,14 +241,16 @@ class LaneLayout:
         to_map = matrix_to_pose(float64(self.to_map))[2:4]
         return rotate(yaw_to_cos_sin(float64(yaw)), to_map)
 
-    def _runs(self, lane_id: int, point: Any, heading: torch.Tensor) -> bool:
-        """Whether lane_id's centerline, at its point nearest `point` (map coordinates), heads
-        within 90 degrees of `heading` (cos, sin)."""
-        line = self._centerline(lane_id)
-        at = line.line_locate_point(point)
-        ahead = np.asarray(line.interpolate(min(at + 0.5, line.length)).coords[0])
-        behind = np.asarray(line.interpolate(max(at - 0.5, 0.0)).coords[0])
-        return abs(float(turn(float64(ahead - behind), heading))) <= math.pi / 2
+    def _runs(
+        self, lanes: npt.NDArray[np.intp], points: npt.NDArray[np.object_], headings: torch.Tensor
+    ) -> npt.NDArray[np.bool_]:
+        """`(K,)` whether the centerline of each lanelet `lanes` (``index`` positions), at its point nearest its point of `points` (map coordinates), heads within 90 degrees of its heading `(K, 2)` (cos, sin)."""
+        lines = [self._centerline(self.ids[index]) for index in lanes]
+        at = shapely.line_locate_point(lines, points)
+        ahead = shapely.line_interpolate_point(lines, np.minimum(at + 0.5, shapely.length(lines)))
+        behind = shapely.line_interpolate_point(lines, np.maximum(at - 0.5, 0.0))
+        along = float64(shapely.get_coordinates(ahead) - shapely.get_coordinates(behind))
+        return (turn(along, headings).abs() <= math.pi / 2).numpy()
 
     def _narrow(self, lane_id: int, tolerance_m: float) -> Polygon:
         """The lanelet lane_id shrunk by tolerance_m: a box touching it reaches deeper in."""
@@ -267,6 +264,7 @@ class LaneLayout:
         key = (lane_id, tolerance_m)
         if key not in self._widened:
             self._widened[key] = [chain.buffer(tolerance_m) for chain in self.chains(lane_id)]
+            shapely.prepare(self._widened[key])  # asked for the boxes of every row
         return self._widened[key]
 
     def _centerline(self, lane_id: int) -> LineString:
