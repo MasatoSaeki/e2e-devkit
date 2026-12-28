@@ -4,6 +4,8 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- New episode evaluator `speed_limit`: how far and how long an executed drive was above the lanes'
+  posted speed limits, scored as nuPlan's speed-limit compliance does, with a series per row.
 - `evaluate-scene-open-loop` exits with code 1 when a case failed, as `evaluate` and
   `evaluate-closed-loop` do, and logs which evaluators lost cases. It used to exit 0 without a
   message. The report is written as before, and has a new `evaluator_counts`: how many cases each

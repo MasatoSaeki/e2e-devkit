@@ -348,7 +348,7 @@ to encode the messages or pass the SDK objects to the writer above.
 | Reference window with future traffic participants | `object_avoidance` |
 | Recorded ego future at the decision anchor | `arrival`, `stop_overshoot`, `lane_change`, `prediction_error`, `trajectory_hit`, `proposal_score` |
 | Tagged reference and aligned drive | `margin`, `lane_goal` (with margin), `yield_crossing`, `lead_departure` |
-| Executed drive alone | `road_user_contact` |
+| Executed drive alone | `road_user_contact`, `speed_limit` |
 
 Each evaluator additionally validates its own required fields and coverage. A reference
 for a closed-loop episode does not automatically provide a counterfactual future at
