@@ -26,7 +26,9 @@ def write_report(
             if image := record["logs"].get("visualization_path"):
                 target = directory / "visualization" / Path(image).name
                 if target in current_images:  # another rank drew a case of this name and anchor
-                    target = target.with_stem(f"{target.stem}__{record['metadata']['source_index']}")
+                    target = target.with_stem(
+                        f"{target.stem}__{record['metadata']['source_index']}"
+                    )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(image, target)
                 current_images.add(target)
