@@ -4,7 +4,7 @@ The two versions share every component metric, every backend and the vendored
 formula module; ``v1`` even reports ``driving_direction_compliance``,
 ``traffic_light_compliance`` and ``lane_keeping`` -- it just does not aggregate
 them.  Five things actually differ: the aggregation partition, extended
-comfort, the human-penalty default, how ``history_comfort`` is reduced, and
+comfort, the human-penalty default, how ``history_comfort`` is computed, and
 the poses that time to collision projects from.
 
 Before this file only v2 was ever computed.  ``version="v1"`` appeared in the
