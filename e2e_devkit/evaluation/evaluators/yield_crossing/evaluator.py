@@ -135,10 +135,12 @@ class YieldCrossingConfig:
     device name ("auto" by default: this process's GPU when CUDA is available, else the CPU).
     """
 
+    # A plain dict, which the generated hash cannot take.
     pet_line_s: Mapping[str, float] = field(
         default_factory=lambda: {
             kind.name.lower(): line for kind, line in DEFAULT_PET_LINES_S.items()
-        }
+        },
+        hash=False,
     )
     entry_gap_line_s: float = YieldLines.entry_gap_s
     standstill_mps: float = STANDSTILL_MPS
@@ -170,12 +172,6 @@ class YieldCrossingConfig:
         if rear > 180.0:
             raise ValueError("rear_heading_deg must be at most 180")
         object.__setattr__(self, "device", str(resolve_device(self.device)))
-
-    def __hash__(self) -> int:
-        # pet_line_s is a plain dict, which the generated hash cannot take.
-        values = asdict(self)
-        lines = values.pop("pet_line_s")
-        return hash((tuple(sorted(lines.items())), tuple(values.items())))
 
     @property
     def lines(self) -> YieldLines:

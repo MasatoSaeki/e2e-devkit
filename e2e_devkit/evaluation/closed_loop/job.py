@@ -11,7 +11,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -27,14 +27,22 @@ from e2e_devkit.common.artifact_io import (
     write_text_atomic,
 )
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     RankInfo,
     check_input_coverage,
     read_rank_records,
     write_rank_record,
 )
+from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
-from e2e_devkit.common.validation import require_int, require_mapping, require_rank
+from e2e_devkit.common.validation import (
+    require_bool,
+    require_float,
+    require_int,
+    require_mapping,
+    require_rank,
+)
 from e2e_devkit.data.t4.datalists import (
     AnchorDataList,
     RangeDataList,
@@ -63,7 +71,7 @@ from e2e_devkit.sim.batched.simulator import (
     SimulatorConfig,
 )
 
-from .rollout import ClosedLoopInput, Perturbation, SceneInput
+from .rollout import ClosedLoopInput, Perturbation, SceneInput, episode_frames
 
 logger = logging.getLogger(__name__)
 
@@ -123,11 +131,19 @@ class PassRules:
         for values in (default, *groups.values()):
             if set(values) - set(PASS_CHECKS):
                 raise ValueError(f"unknown pass checks {sorted(set(values) - set(PASS_CHECKS))}")
-        base = {check: bool(default.get(check, True)) for check in PASS_CHECKS}
+        base = {
+            check: require_bool(default.get(check, True), f"pass_conditions default.{check}")
+            for check in PASS_CHECKS
+        }
         return cls(
             base,
             {
-                name: {check: bool(values.get(check, base[check])) for check in PASS_CHECKS}
+                name: {
+                    check: require_bool(
+                        values.get(check, base[check]), f"pass_conditions groups.{name}.{check}"
+                    )
+                    for check in PASS_CHECKS
+                }
                 for name, values in groups.items()
             },
         )
@@ -159,6 +175,10 @@ def run_rank(
     The rank takes every ``world_size``-th route from ``rank`` and writes ``segments_<rank>.jsonl``,
     ``tdigests_<rank>.jsonl``, ``failures_<rank>.csv``, the record ``rank_<rank>.json`` and, under
     ``rollouts/<group key>/``, one trace per route. ``timer`` times the stages.
+
+    The JSON-lines files and the failures are written with every finished batch, so a run that stops
+    early leaves the rows it judged. Only a complete rank has a record, and the merge reads no rank
+    without one.
     """
     rank, world_size = require_rank(rank, world_size)
     scope = {
@@ -167,15 +187,19 @@ def run_rank(
     }
     run = fingerprint(scope | {"world_size": world_size})
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / f"rank_{rank}.json").unlink(missing_ok=True)
+    segments, tdigests, mined = (
+        output_dir / f"{name}_{rank}.jsonl" for name in ("segments", "tdigests", "mined")
+    )
+    for stale in (output_dir / f"rank_{rank}.json", output_dir / f"failures_{rank}.csv", mined):
+        stale.unlink(missing_ok=True)
+    for path in (segments, tdigests) if source.mining is None else (segments, tdigests, mined):
+        write_text_atomic(path, "")
     _remove_tree(output_dir / "rollouts")
     # Captured before anything is read or rolled out: the record describes the input this rank saw.
     input_identity = source.input_record()
     assigned = source.assigned(rank, world_size)
-    position = {route: index for index, route in enumerate(assigned)}
-    lines: list[tuple[int, str, str | None]] = []
-    mined: list[tuple[int, str]] = []
     failures: list[tuple[str, str]] = []
+    failures_file = output_dir / f"failures_{rank}.csv"
     started = time.perf_counter()
     _remove_tree(output_dir / MINED_SCENES)
     writer = SceneDatasetWriter(
@@ -185,8 +209,6 @@ def run_rank(
         writer.path.mkdir(parents=True)
     for batch in source.batches(rank, world_size, failures, timer):
         if source.mining is not None:
-            for job, record in zip(batch.jobs, batch.mined, strict=True):
-                mined.append((position[(job.key, job.entry.route_id)], json.dumps(record)))
             with timer.stage("write_scenes"):
                 for scene in batch.scenes:
                     writer.write(scene, name=f"{rank}_{len(writer.samples):06d}")
@@ -200,30 +222,18 @@ def run_rank(
             batch.settings | {"run": run},
             timer,
         )
-        for job, row, sidecar in zip(batch.jobs, rows, sidecars, strict=True):
+        for job, row in zip(batch.jobs, rows, strict=True):
             row["passed"] = passes(row, rules.of(job.group))
             row["group"] = job.key
-            order = position[(job.key, job.entry.route_id)]
-            digest = json.dumps(sidecar, default=float) if len(sidecar) > 1 else None
-            lines.append((order, json.dumps(row, default=float), digest))
-    lines.sort(key=lambda line: line[0])
-    write_text_atomic(
-        output_dir / f"segments_{rank}.jsonl", "".join(f"{row}\n" for _, row, _ in lines)
-    )
-    write_text_atomic(
-        output_dir / f"tdigests_{rank}.jsonl",
-        "".join(f"{digest}\n" for _, _, digest in lines if digest is not None),
-    )
-    write_csv_atomic(output_dir / f"failures_{rank}.csv", ["route", "error"], failures)
-    if source.mining is None:
-        (output_dir / f"mined_{rank}.jsonl").unlink(missing_ok=True)
-    else:
-        mined.sort(key=lambda line: line[0])
-        write_text_atomic(
-            output_dir / f"mined_{rank}.jsonl", "".join(f"{record}\n" for _, record in mined)
-        )
-        if source.mining.label is not None:
-            writer.finish()
+        _append_lines(segments, rows)
+        _append_lines(tdigests, (side for side in sidecars if len(side) > 1))
+        if source.mining is not None:
+            _append_lines(mined, batch.mined)
+        write_csv_atomic(failures_file, ["route", "error"], failures)
+    # A batch whose rows all fail is not yielded, so its failures are written here.
+    write_csv_atomic(failures_file, ["route", "error"], failures)
+    if source.mining is not None and source.mining.label is not None:
+        writer.finish()
     write_rank_record(
         output_dir / f"rank_{rank}.json",
         RankInfo(rank, world_size),
@@ -240,9 +250,13 @@ def _check_rank(
     rank_rows: list[dict],
     rank_sidecars: list[dict],
     rank_failures: list[list[str]],
+    rank_mined: list[dict] | None,
     routes: Sequence[Sequence[str]],
 ) -> None:
-    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes."""
+    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes.
+
+    With mining, every row also has its mining record.
+    """
     identities = [(row["group"], row["route"]) for row in rank_rows]
     assigned = {(group, route) for group, route in routes}
     failed = {route for route, _ in rank_failures}
@@ -255,6 +269,8 @@ def _check_rank(
         raise ValueError("digest identities do not match segment rows")
     if len(identities) + len(failed) != len(assigned):
         raise ValueError("a rank's rows and failures are not exactly its assigned routes")
+    if rank_mined is not None and [m["route"] for m in rank_mined] != [r for _, r in identities]:
+        raise ValueError("a rank's mining records do not match its segment rows")
     validate_clearance_digests(rank_rows, rank_sidecars)
 
 
@@ -271,9 +287,16 @@ def _pooled_summary(
         summaries[group] = summarize(
             mine, [digests[row["route"]] for row in mine if row["route"] in digests]
         )
+    total = groups_manifest(list(summaries.values()))
+    routes = total["n_segments"] + failed
     return {
         "groups": summaries,
-        "all": {**groups_manifest(list(summaries.values())), "failed_routes": failed},
+        # A failed rollout has no row, so `pass_rate` leaves it out; over all routes it did not pass.
+        "all": {
+            **total,
+            "failed_routes": failed,
+            "pass_rate_of_all_routes": total["n_pass_segments"] / routes if routes else None,
+        },
         "elapsed_sec": max(record["elapsed_sec"] for record in records),
     }
 
@@ -285,6 +308,10 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
     summary of every group and of all rows) and ``run.json``. A mining run also writes
     ``mined.jsonl`` and puts the pseudo MpD of its records (``mining.mpd``) in ``summary.json`` as
     ``mpd``. A run without mining removes a ``mined.jsonl`` an earlier run left there.
+
+    A lone rank merged into its own directory loses its ``segments_0.jsonl``, ``tdigests_0.jsonl``,
+    ``failures_0.csv`` and ``mined_0.jsonl`` once the report is written; a merge that fails before
+    that can be repeated.
     """
     # Two layouts: ranks merged into a directory of their own (`--launch-ranks`), or a lone
     # rank merged in place, whose traces are already where they belong.
@@ -305,15 +332,15 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
     mined: list[dict] = []
     traces: list[Path] = []
     for rank, directory in enumerate(rank_dirs):
-        if mines:
-            mined += _read_lines(directory / f"mined_{rank}.jsonl")
+        rank_mined = _read_lines(directory / f"mined_{rank}.jsonl") if mines else None
         rank_rows = _read_lines(directory / f"segments_{rank}.jsonl")
         rank_sidecars = _read_lines(directory / f"tdigests_{rank}.jsonl")
         rank_failures = [
             [row["route"], row["error"]]
             for row in read_csv_rows(directory / f"failures_{rank}.csv")
         ]
-        _check_rank(rank_rows, rank_sidecars, rank_failures, records[rank]["routes"])
+        _check_rank(rank_rows, rank_sidecars, rank_failures, rank_mined, records[rank]["routes"])
+        mined += rank_mined or []
         rows += rank_rows
         sidecars += rank_sidecars
         failures += rank_failures
@@ -321,6 +348,11 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
             traces.append(directory / "rollouts")
     if len({(row["group"], row["route"]) for row in rows}) != len(rows):
         raise ValueError("cannot merge duplicate rollout identities")
+    # A rank's lines are in the order of its batches; the report has them in the order it was given.
+    routes = [route for record in records for _, route in record["routes"]]
+    order = {route: index for index, route in enumerate(routes)}
+    for lines in (rows, sidecars, mined):
+        lines.sort(key=lambda line: order[line["route"]])
     # Everything that can still refuse the ranks runs before anything is published.
     summary = _pooled_summary(rows, sidecars, len(failures), records)
     if mines:
@@ -329,12 +361,7 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         profile, samples = _mined_samples(rank_dirs, mined)
     scope = records[0]["scope"]
     output_dir.mkdir(parents=True, exist_ok=True)
-    if any(in_place):
-        for name in ("segments_0.jsonl", "tdigests_0.jsonl", "failures_0.csv"):
-            (output_dir / name).unlink()
-        if mines:
-            (output_dir / "mined_0.jsonl").unlink()
-    else:
+    if not any(in_place):
         _publish_traces(traces, output_dir)
     write_text_atomic(
         output_dir / "segments.jsonl", "".join(json.dumps(r, default=float) + "\n" for r in rows)
@@ -365,6 +392,10 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
             "num_failed": len(failures),
         },
     )
+    if any(in_place):
+        # Last: until the report is complete, these are the only copy of the rollout.
+        for name in ("segments_0.jsonl", "tdigests_0.jsonl", "failures_0.csv", "mined_0.jsonl"):
+            (output_dir / name).unlink(missing_ok=True)
     return summary
 
 
@@ -430,6 +461,13 @@ def _merge_mined_scenes(
     writer.finish()
 
 
+def _append_lines(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+    """Append ``records`` to a JSON-lines file."""
+    text = "".join(json.dumps(record, default=float) + "\n" for record in records)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(text)
+
+
 def _read_lines(path: Path) -> list[dict]:
     """The JSON objects of a JSON-lines file."""
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
@@ -457,7 +495,25 @@ def _input_data_list(
         )
         if "episode_s" not in simulator:
             raise ValueError("an anchor data list requires simulator.episode_s")
+        _check_episodes_fit(data_list, float(simulator["episode_s"]))
     return data_list
+
+
+def _check_episodes_fit(data_list: AnchorDataList, episode_s: float) -> None:
+    """Refuse an ``episode_s`` longer than the recording left after a row of ``data_list``.
+
+    A shorter episode has a nearer goal, so its verdict does not compare with the others'.
+    """
+    interval_ns = data_list.dataset.interval_ns
+    frames = episode_frames(episode_s, interval_ns)
+    left = [data_list.dataset[scene]["rows"] - start for scene, start in data_list.rows]
+    short = sum(rows < frames for rows in left)
+    if short:
+        raise DevkitError(
+            f"simulator.episode_s is {episode_s:g} s, but {short} of {len(left)} rows of the data "
+            f"list have less recording left, the shortest {ns_to_s(min(left) * interval_ns):g} s: "
+            "set it to at most that, or build the list with a longer --future-seconds"
+        )
 
 
 def _named_modes(
@@ -491,7 +547,11 @@ def _simulator_configs(simulator: Mapping[str, Any], modes: set[str]) -> dict[st
                 "replan_steps",
                 minimum=1,
             ),
-            goal_reach_m=float(simulator.get("goal_reach_m", PERCEPTION[name].goal_reach_m)),
+            goal_reach_m=require_float(
+                simulator.get("goal_reach_m", PERCEPTION[name].goal_reach_m),
+                "goal_reach_m",
+                minimum=0.0,
+            ),
             max_steps_per_frame=require_int(
                 simulator.get("max_steps_per_frame", PERCEPTION[name].max_steps_per_frame),
                 "max_steps_per_frame",
@@ -522,6 +582,12 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
     target = resolve_device(device)
     executor_spec = config.get("executor")
     rules = PassRules.read(config.get("pass_conditions"))
+    mining = MiningRules.read(config["mining"]) if "mining" in config else None
+    episode_s = (
+        require_float(simulator["episode_s"], "episode_s", minimum=0.0, inclusive=False)
+        if "episode_s" in simulator
+        else None
+    )
     if "data_list" not in spec:
         raise ValueError("input needs a data_list")
     if not config.get("driver"):
@@ -530,9 +596,9 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
     data_list = _input_data_list(spec, simulator)
     named = _named_modes(data_list, simulator)
     modes = named or {mode}
+    sims = _simulator_configs(simulator, modes)
     built = build_driver(driver_spec, device=str(target))
     sensors = built.sensors
-    sims = _simulator_configs(simulator, modes)
     executor = ExecutorSpec(**require_mapping(executor_spec or {}, "executor"))
     perturbations = tuple(
         Perturbation(**require_mapping(p, "perturbations item"))
@@ -557,7 +623,7 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
         target,
         sims,
         None if named else mode,
-        float(simulator["episode_s"]) if "episode_s" in simulator else None,
+        episode_s,
         sensors,
         executor,
         perturbations,
@@ -565,7 +631,7 @@ def build_job(config: Mapping[str, Any], device: str) -> tuple[ClosedLoopInput, 
             spec.get("batch_size", SceneInput.batch_size), "batch_size", minimum=1
         ),
         scope=scope,
-        mining=MiningRules.read(config["mining"]) if "mining" in config else None,
+        mining=mining,
     )
     if isinstance(built, BindsMapResources):
         built.bind_map_resources(source.dataset.osm_resource)

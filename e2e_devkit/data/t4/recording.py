@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from t4scene.protobuf import t4_scene_pb2 as pb
@@ -32,13 +32,19 @@ class SensorResources:
 
     def __post_init__(self) -> None:
         require_text(self.recording_id, "recording_id")
-        name = Path(self.recording_id)
-        if name.is_absolute() or ".." in name.parts or name == Path():
+        if not is_dataset_relative(self.recording_id) or Path(self.recording_id) == Path():
             raise ValueError("recording_id must be a dataset-relative directory")
         require_int(self.frames, "frames", minimum=0)
         require_int(self.frame_offset, "frame_offset")
         if len(set(self.camera_names)) != len(self.camera_names):
             raise ValueError("camera_names must be unique")
+
+
+def is_dataset_relative(path: str | Path) -> bool:
+    """Whether ``path`` stays under the directory it is relative to: not absolute and without
+    ``..``, with either separator."""
+    posix = PurePosixPath(str(path).replace("\\", "/"))
+    return not posix.is_absolute() and ".." not in posix.parts
 
 
 def recording_directory(manifest_path: str | Path) -> Path:

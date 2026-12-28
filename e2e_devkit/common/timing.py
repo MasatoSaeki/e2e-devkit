@@ -35,17 +35,20 @@ class StageTimer:
 
     @contextmanager
     def stage(self, name: str) -> Iterator[None]:
-        """Add the time of the enclosed block to span `name`."""
+        """Add the time of the enclosed block to span `name`, also when it raises."""
         if not self.enabled:
             yield
             return
         if self.sync:
             torch.cuda.synchronize(self.device)
         start = self.clock()
-        yield
-        if self.sync:
-            torch.cuda.synchronize(self.device)
-        self.spans.setdefault(name, []).append(self.clock() - start)
+        try:
+            yield
+            # Not after a failure: a failed device would raise again here, over the block's error.
+            if self.sync:
+                torch.cuda.synchronize(self.device)
+        finally:
+            self.spans.setdefault(name, []).append(self.clock() - start)
 
     def summary(self) -> dict:
         """The wall time since the timer started, and each span's seconds, calls and share of it.

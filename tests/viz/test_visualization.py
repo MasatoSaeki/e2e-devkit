@@ -197,6 +197,30 @@ class TestRenderedViews:
         skipped = bev_image(scene, {"a": self._plan(), "b": None}, view_half_m=40.0)
         assert (skipped != two).any()
 
+    def test_a_lane_border_shows_through_the_vehicle_on_it(self):
+        from dataclasses import replace
+
+        from t4scene.data.objects import BoxObjects, Objects, ObjectSequence
+
+        from e2e_devkit.viz.render.views import bev_image
+        from tests.fixtures.maps import scene_with_native_map
+
+        scene = scene_with_native_map()
+        car = Objects(
+            boxes=BoxObjects(
+                positions=np.array([[20.0, -3.0, 0.0]]),  # on the lane's right border
+                dimensions=np.array([[2.0, 4.0, 1.5]]),
+                headings=np.zeros(1),
+            )
+        )
+        count = len(scene.timestamps_ns)
+        image = bev_image(
+            replace(scene, annotations=ObjectSequence.from_frames([car] * count)), view_half_m=40.0
+        )
+        # Across the car's 2 m width without its outline, 1 m behind its centre: clear of its arrow.
+        across = image[434:446, 400 + round(19 * 8.25)]
+        assert np.ptp(across.astype(int), axis=0).max() > 20
+
     def test_the_camera_panel_projects_the_plan_and_the_boxes_onto_the_image(self):
         from t4scene.data.objects import BoxObjects, Objects
 
@@ -239,6 +263,33 @@ class TestRenderedViews:
         assert (with_pred != bare).any()
         with pytest.raises(ValueError, match="finite"):
             prediction_bev(gt * np.nan, None, scene=scene)
+
+    def test_a_rollout_is_drawn_with_what_is_around_its_own_ego(self):
+        from dataclasses import replace
+
+        import torch
+        from t4scene.data.objects import BoxObjects, Objects, ObjectSequence
+
+        from e2e_devkit.viz.render.views import rollout_bev
+        from tests.fixtures.maps import scene_with_native_map
+
+        scene = scene_with_native_map()  # its recorded ego is at x = -10 m of the recording
+        car = Objects(
+            boxes=BoxObjects(
+                positions=np.array([[45.0, 0.0, 0.0]]),
+                dimensions=np.array([[2.0, 4.0, 1.5]]),
+                headings=np.zeros(1),
+            )
+        )
+        with_car = replace(
+            scene, annotations=ObjectSequence.from_frames([car] * len(scene.timestamps_ns))
+        )
+        # The simulated ego is 20 m ahead: the car is 25 m from it, and 45 m from the recorded ego.
+        driven = torch.tensor([[10.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+        rollouts = {"driver": (driven, 5.0, driven[:0, :2])}
+        empty, drawn = (rollout_bev(s, rollouts, view_half_m=40.0) for s in (scene, with_car))
+        # 25 m ahead of the plot centre (400, 415), at 8.25 px per metre.
+        assert (drawn[415, 606] != empty[415, 606]).any()
 
 
 def test_project_to_image_applies_distortion_and_depth_mask():

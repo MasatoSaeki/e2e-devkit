@@ -28,7 +28,7 @@ uv sync --locked --no-group torch-default --group ci-cpu --all-extras
 
 You do not need recordings: the tests above generate their own scenes. Tests marked `data` use the
 recording that [CI downloads](docs/ci.md#test-data-and-gpu-coverage), and tests marked `gpu` use CUDA;
-both skip without them.
+both skip without them. The other tests see no GPU, so a test that uses CUDA needs the `gpu` marker.
 
 ## Make a change
 

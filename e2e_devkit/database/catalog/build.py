@@ -218,7 +218,8 @@ def build(
 ) -> dict:
     """Scan ``root`` and publish a catalog at ``out``.
 
-    :param root: the dataset root: the directory scene paths are relative to.
+    :param root: the dataset root: the directory scene paths are relative to. A root without
+        scenes raises FileNotFoundError and leaves the published catalog as it is.
     :param out: where the ``catalog`` pointer should live.
     :param workers: scan processes; the scan is the expensive half.
     :param globs: root-relative patterns narrowing the walk to the directories they name.
@@ -232,10 +233,18 @@ def build(
     """
 
     root = Path(root).resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"the dataset root {root} is not a directory")
     provenance = build_provenance(tool="t4e2e database catalog build", argv=[])
     tag_dirs = [Path(t).resolve() for t in tags]
     tag_sets = [tag_set for directory in tag_dirs for tag_set in read_tag_sets(directory)]
     scene_dirs = enumerate_scenes(root, globs, exclude=exclude)
+    if not scene_dirs:
+        given = [f" {k} {list(v)}" for k, v in (("globs", globs), ("excludes", exclude)) if v]
+        raise FileNotFoundError(
+            f"no scene (a directory holding t4scene/manifest.json) under {root}"
+            + (" with" + " and".join(given) if given else "")
+        )
     logger.info("scanning %d scenes with %d worker(s)", len(scene_dirs), workers)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -254,7 +263,13 @@ def build(
         tagged: list[dict] = []
         calibrations = _Calibrations()
         for scene_id, scanned in enumerate(
-            _scan_all(scene_dirs, root, workers=workers, with_sync=with_sync, boxes=boxes)
+            _scan_all(
+                scene_dirs,
+                root,
+                workers=min(workers, len(scene_dirs)),  # one scene is scanned here, without a pool
+                with_sync=with_sync,
+                boxes=boxes,
+            )
         ):
             scanned["scene_id"] = scene_id
             if not scanned.get("readable"):

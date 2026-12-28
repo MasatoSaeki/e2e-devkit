@@ -119,6 +119,17 @@ def test_a_mapped_mp4_is_readable_and_jpeg_wins(tmp_path, monkeypatch):
     assert isinstance(open_camera_source(scene, "CAM_FRONT", OUTPUT_HW), JpegDirectorySource)
 
 
+def test_an_unreadable_manifest_or_camera_directory_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(camera_source, "_video_readable", lambda: True)
+    scene = _scene(tmp_path, {})
+    (scene / "compression_manifest.json").write_text('{"cameras": ')
+    with pytest.raises(CameraSourceError, match="cannot be read .*Expecting value"):
+        open_camera_source(scene, "CAM_FRONT", OUTPUT_HW)
+    # A directory that cannot be listed is not a camera without frames.
+    with pytest.raises(FileNotFoundError):
+        JpegDirectorySource("CAM_FRONT", tmp_path / "gone", OUTPUT_HW)
+
+
 @pytest.mark.parametrize(
     "cameras",
     [["CAM_FRONT"], {"CAM_FRONT": NAMES}, {"CAM_FRONT": {"frames": "00000.jpg"}}]
@@ -170,6 +181,18 @@ def test_a_window_after_a_backward_jump_stays_cached(clip, monkeypatch):
         for index in range(10, 18):  # back over the cached 14..21
             source.read(index)
         assert decoded == [10, 11, 12, 13]
+
+
+def test_a_cached_frame_cannot_be_changed_by_a_caller(clip):
+    path, _ = clip
+    with Mp4VideoSource("CAM_FRONT", path, NAMES, OUTPUT_HW, decode="swscale") as source:
+        # The frame asked for, and one the decoder passed on its way there.
+        for index in (12, 11):
+            image = source.read(index)
+            before = image.copy()
+            with pytest.raises(ValueError, match="read-only"):
+                image[:] = 0
+            assert np.array_equal(source.read(index), before)
 
 
 def test_the_manifest_maps_frames_by_number(clip):

@@ -20,4 +20,5 @@ evaluators:
     high_speed_mps: 11.0
     low_speed_scale: 0.5
     # Seconds between comparison poses; default 0.1. Must match the Scene grid.
+    # A prediction whose own interval is not the Scene's is refused.
     interval_s: 0.1

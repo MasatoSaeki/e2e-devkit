@@ -174,9 +174,11 @@ The configured model owns feature construction and its prepared `model_data`
 format; the devkit carries none of its own. Sharing the workflow does not make every prepared dataset compatible
 with every model.
 
-`--action all` is the default: infer and score. `--action merge` only
-aggregates existing rank results; it does not read Scenes or invoke the model or
-evaluators for per-sample scoring. Use merge after externally launched ranks
+`--action all` is the default: infer and score, then merge the results into `report.json` and
+print it. One rank of several (`--rank`/`--world-size`), or any rank whose launcher set
+`WORLD_SIZE`, only writes its own results.
+`--action merge` only aggregates existing rank results; it does not read Scenes or invoke the
+model or evaluators for per-sample scoring. Use it after externally launched ranks
 finish; `--launch-ranks` performs that merge automatically.
 
 The command requests the union of model/evaluator fields once per case, performs batch
@@ -273,8 +275,8 @@ without a stored plan. A closed-loop route id is the same string.
 
 `cases.jsonl` holds one compact JSON object per line, the `t4.open-loop.result` records keyed by
 `case_id`. A run appends each batch's lines in one write and `fsync`s it, after the batch is saved
-and before the rank summary. Within one file the last line of a case wins: a case record re-saved
-after drawing replaces the earlier line.
+and before the rank summary. Each case has one line. That of a drawn case is written when its
+drawing has finished, so a run that stops while drawing lacks the lines of up to one batch of cases.
 Each rank's `summary.json` and the merged `report.json` carry a
 `scoring_identity`: every evaluator's type and resolved settings (defaults
 written out, without the device it ran on) and the devkit's commit, version and
@@ -282,14 +284,16 @@ dirty flag, with a fingerprint of all of it. Two reports with the same
 fingerprint were scored by the same code under the same configuration. Merge refuses ranks of
 another configuration or another devkit: every rank record carries the run fingerprint, which
 covers the evaluators' settings, and names the devkit that wrote it
-(`common.launch.read_rank_records`).
+(`common.launch.read_rank_records`). The error names the settings in which a rank's `config.json`
+differs from the configuration of the merge.
 
-`results.case_records(rank_directory)` reads them; merge requires each rank's case records to
-cover exactly its summary's `case_ids`.
+`results.case_records(rank_directory)` reads them and refuses records of another format version;
+merge requires each rank's case records to cover exactly its summary's `case_ids`.
 
 PNG names use the policy's `output_name` (or the sample ID) and anchor timestamp,
 for example `departure_1__1787278249083429230.png`. The writer replaces unsafe
-filename characters and rejects conflicting names only among images selected for drawing.
+filename characters. When another drawn case already has the name, the case's `source_index` follows:
+`departure_1__1787278249083429230__17.png`.
 
 After merge, `report.json` retains completion/error counts, evaluator-owned
 aggregates, caller-defined groups and coverage. For example, prediction-error
@@ -378,8 +382,10 @@ and read-only after subsequent reads. Model outputs are copied before handing
 them to scoring, so reuse of a model's buffers cannot change a result. All writes and drawing finish
 before a completion summary is published. Background failures propagate to the caller.
 
-`--launch-ranks N` starts one process per GPU (on the CPU without one), each with its own Source, adapter/map
-caches and model. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
+`--launch-ranks N` starts one process per GPU (on the CPU with `--device cpu` or without a GPU), each with its own Source, adapter/map
+caches and model. `--device` is the driver's: with `--device cpu`, an evaluator with `device: auto` still uses a
+visible GPU, so many ranks may share one. Give it `device: cpu`, or set `CUDA_VISIBLE_DEVICES=-1`, to keep the
+whole run on the CPU. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
 ordered by map so that a rank's recordings share maps and a map is loaded on as few ranks as possible; a
 recording larger than a share stays whole on one rank. Samples from one recording remain together in Source
 order, retaining global indices and case IDs. Workers derive identical assignments from the same Source
@@ -395,9 +401,10 @@ A run with fewer recordings than workers leaves some workers without samples.
 
 External launchers can pass `--rank N --world-size W` (or set `RANK` and `WORLD_SIZE`), then `--action merge`.
 
-Re-running a rank evaluates all of its samples and replaces its records. After recording
-a run, choose a fresh output directory even if the next job disables recording.
-This keeps each `recording/run.json` with its original report. Use `--action merge`
+Re-running a rank evaluates all of its samples and replaces its records, but never a
+recording: after recording a run, choose a fresh output directory even if the next job disables
+recording. This keeps each `recording/run.json` with its original report. A run that failed before
+it recorded a case leaves its directory free. Use `--action merge`
 to rebuild a report from existing ranks. Merge checks the declared case indices and
 rejects duplicates and mismatched configurations.
 
@@ -478,13 +485,18 @@ annotated [proposal-score example](examples/evaluators/proposal_score.yaml)
 lists sampling and missing-context options. The CLI YAML integration tests run
 this combination through inference, saved-prediction scoring, persistence and
 merge on both CPU and CUDA. The scorer's `device` is independent of the
-model's: `auto` (the default) means the rank's own device (`cuda:N` on a rank on GPU N,
-the CPU on a CPU rank), an explicit device stays.
+model's: `auto` (the default) means the rank's GPU (`cuda:N` on a rank on GPU N), also
+with `--device cpu`, and the CPU only where no GPU is visible. An explicit device stays.
+
+As in NAVSIM, every metric judges the simulated drive of a vehicle that follows the plan, not the
+poses of the plan. Ego progress compares it with the simulated drive along the recorded path.
 
 The job loads the union of model and evaluator evidence, including proposal
 route/light requirements. With the default 4-second horizon at 0.1-second
-sampling the scorer needs 40 future rows, and 49 with the time-to-collision metric (its last
-projection step, `ttc_projection_steps`, is 9 rows past the horizon). Sources must provide that window and
+sampling the scorer needs 40 future rows. The time-to-collision metric of `version: v1` needs 49: as in
+NAVSIM v1.1 it projects from every pose of the plan, and the last projection step, `ttc_projection_steps`,
+is 9 rows past the horizon. That of `version: v2` projects, as in NAVSIM v2, only from the poses whose
+projection ends within the horizon, so it needs a horizon of at least 0.9 s. Sources must provide that window and
 valid component timestamps; selecting an evaluator does not extend a Source's
 window or make incompatible evidence valid. V2 history comfort consumes all
 aligned history supplied by the Source, with no minimum. Keep the history
@@ -591,7 +603,7 @@ selects all configured evaluators; an empty list or an unknown name is rejected.
 Every record belongs to `all` and to the groups `tag_groups` gives it (above), counted once. The
 span a sample is judged over (`span_policy`, below; seconds, positive) is the time after the anchor, such as
 the span its case was selected for: every behavior evaluator then judges it over
-that instead of its own horizon. The span, rounded to whole steps of the Scene's interval, replaces the horizon before
+that instead of its own horizon. The span, rounded to whole steps of the Scene's interval (the nearest, half to even), replaces the horizon before
 anything is cut to it: the prediction must cover the span (not the horizon), and it and
 the recorded future are taken over the span, and the runner checks that the Scene
 records the future over the span (not the horizon). `object_avoidance` judges the
@@ -614,7 +626,10 @@ policy runs before data loading: only the selected evaluators' required fields
 are requested.
 Without `sample_metadata`, the Source must first provide the union of all configured
 evaluator fields; the policy then selects evaluators from the returned Scene's
-metadata. A policy failure is recorded as a preparation error for that sample.
+metadata. When the callable raises, that is recorded as a preparation error for that
+sample. Arguments that `CaseOptions` itself refuses, such as an empty list, raise in the
+callable, so they fail the sample. A return value that is not `CaseOptions`, or that names
+an unknown evaluator, stops the run.
 
 Policy output names are persisted in the case metadata, so merging
 uses the decisions made during evaluation. Merge does not instantiate or invoke

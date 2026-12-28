@@ -9,9 +9,9 @@ metric's own horizon.
 
 Time convention: inside the metrics, horizons and spans are whole prediction steps of the Scene's
 interval, `data["step_s"]` (`step_seconds`, which raises when the evidence states no `step_s`), as
-`resolve_horizon_steps` and `sample_horizon_steps` count them. Seconds appear only where they come
-in (a metric's `horizon_s`, a sample's span) and in the reported details (`span_details`), as steps
-times the step.
+`resolve_horizon_steps` and `sample_horizon_steps` count them (`span_steps` rounds). Seconds appear
+only where they come in (a metric's `horizon_s`, a sample's span) and in the reported details
+(`span_details`), as steps times the step.
 
 The one exception is `object_avoidance` on rows with their own observation clocks
 (`object_times_s`, the Scene path). It keeps the rows observed within the span or horizon, in
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 import torch
 
-from e2e_devkit.common.timestamps import GRID_TOLERANCE_S
+from e2e_devkit.common.timestamps import GRID_TOLERANCE_S, s_to_ns, span_steps
 from e2e_devkit.common.validation import require_float
 from e2e_devkit.geometry.angles import cos_sin_to_yaw, wrap_angle
 from e2e_devkit.geometry.boxes import box_clearance, box_corners, ego_box
@@ -35,10 +35,11 @@ DEFAULT_POSITION_TOLERANCE_M = 2.0
 DEFAULT_HEADING_TOLERANCE_DEG = 10.0
 
 
-def recorded_steps(future: torch.Tensor) -> int:
-    """The number of leading recorded poses `[x, y, cos, sin, ...]` of a future `(T, D)` before its zero padding, at least one; a recorded pose has a unit heading pair."""
-    real = torch.hypot(future[:, 2], future[:, 3]) > 0.5
-    return max(1, len(real) if bool(real.all()) else int(torch.argmin(real.to(torch.int8))))
+def recorded_steps(future: torch.Tensor) -> torch.Tensor:
+    """The number `(B,)` of leading recorded poses `[x, y, cos, sin, ...]` of futures `(B, T, D)` before their zero padding, at least one; a recorded pose has a unit heading pair."""
+    real = torch.hypot(future[..., 2], future[..., 3]) > 0.5
+    gap = torch.where(real.all(dim=-1), real.shape[-1], (~real).to(torch.int8).argmax(dim=-1))
+    return gap.clamp(min=1)
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ def step_seconds(data: dict[str, torch.Tensor]) -> float:
 def resolve_horizon_steps(horizon_s: float, total_steps: int, *, step_s: float, label: str) -> int:
     """The prediction steps of `horizon_s`, clamped to `total_steps`."""
     require_float(horizon_s, f"{label} horizon_s", minimum=0.0, inclusive=False)
-    steps = min(round(horizon_s / step_s), total_steps)
+    steps = min(span_steps(horizon_s, s_to_ns(step_s)), total_steps)
     if steps < 1:
         raise ValueError(f"{label} horizon selects zero prediction steps")
     return steps
@@ -100,9 +101,8 @@ def sample_horizon_steps(
 ) -> torch.Tensor:
     """The judged steps `(count,)` of each sample on `device`, clamped to `[1, total_steps]`.
 
-    A sample's steps are its span in seconds rounded to the nearest step in float64 (half to even,
-    as `resolve_horizon_steps` rounds a horizon). A NaN span, or no `spans`, gives `default_steps`.
-    A span that is not positive and finite raises.
+    A sample's steps are those of its span in seconds (`span_steps`). A NaN span, or no `spans`,
+    gives `default_steps`. A span that is not positive and finite raises.
     """
     default = torch.full((count,), float(default_steps), dtype=torch.float64, device=device)
     if spans is None:
@@ -111,7 +111,7 @@ def sample_horizon_steps(
     if len(spans) != count:
         raise ValueError(f"got {len(spans)} spans for {count} samples")
     check_spans(spans)
-    given = torch.round(spans / step_s)
+    given = span_steps(spans, s_to_ns(step_s), torch.round)
     return torch.where(torch.isnan(spans), default, given).long().clamp(1, total_steps)
 
 
@@ -208,12 +208,8 @@ def evaluate_arrival(
     spans: torch.Tensor | None = None,
 ) -> MetricEvaluation:
     """Arrival success: the prediction at the recorded future's last recorded step, no later than a sample's judged span (else `horizon_s` when set, else the whole prediction), lies within `position_tolerance_m` and `heading_tolerance_deg` of it."""
-    position_tolerance_m = float(
-        parameters.get("position_tolerance_m", DEFAULT_POSITION_TOLERANCE_M)
-    )
-    heading_tolerance_deg = float(
-        parameters.get("heading_tolerance_deg", DEFAULT_HEADING_TOLERANCE_DEG)
-    )
+    position_tolerance_m = float(parameters["position_tolerance_m"])
+    heading_tolerance_deg = float(parameters["heading_tolerance_deg"])
     require_float(position_tolerance_m, "arrival position_tolerance_m", minimum=0.0)
     require_float(heading_tolerance_deg, "arrival heading_tolerance_deg", minimum=0.0)
     ego_trajs, gt_future, arrival_index = arrival_inputs(ego_trajs, data)
@@ -378,13 +374,15 @@ def observed_limits(
 ) -> list[float]:
     """Each sample's judged time [s] for rows with their own clocks.
 
-    It is the span rounded to whole steps, else `horizon_s` rounded likewise, else infinity.
+    It is the span rounded to whole steps (`span_steps`), else `horizon_s` rounded likewise, else
+    infinity.
     """
-    default = math.inf if horizon is None else round(horizon / step_s)
+    step_ns = s_to_ns(step_s)
+    default = math.inf if horizon is None else span_steps(horizon, step_ns)
     limits = [default] * count
     if spans is not None:
         values = torch.as_tensor(spans, dtype=torch.float64).reshape(-1).tolist()
-        limits = [default if math.isnan(v) else round(v / step_s) for v in values]
+        limits = [default if math.isnan(v) else span_steps(v, step_ns) for v in values]
     return [v if math.isinf(v) else max(1, v) * step_s for v in limits]
 
 
@@ -401,7 +399,7 @@ def evaluate_object_avoidance(
     Rows are prediction steps of `step_s` unless `data` has `object_times_s` `(B, T)`: each row's
     observation time [s] from the anchor (the Scene path, which interpolates the prediction to
     those clocks). The judged rows are then those observed within the span (or horizon), not
-    the first `round(span / step_s)` rows, and there may be none. The time judged is then given in
+    the first `span_steps` rows, and there may be none. The time judged is then given in
     seconds, not counted in rows: the span (or horizon), within `data["object_window_s"]` `(B,)`
     (the window the rows were read over) when given. `data["neighbor_recorded"]` `(B,)`, when
     given, says a neighbour is recorded in the sample's future outside the rows given. A row with

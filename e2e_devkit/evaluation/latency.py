@@ -33,6 +33,7 @@ from t4scene import T4Scene
 
 from e2e_devkit.common.artifact_io import stamp
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.timestamps import s_to_ms
 from e2e_devkit.common.timing import StageTimer
 from e2e_devkit.common.validation import require_int, require_mapping, require_text
@@ -141,6 +142,8 @@ def measure_latency(config: LatencyConfig) -> dict[str, Any]:
     source = factory(config.source)
     driver = None
     try:
+        if not len(source):
+            raise DevkitError("the source has no Scenes to time")
         driver = build_driver(config.driver, device=config.device)
         # build_driver refuses a driver without requirements: its fields, as a job reads them.
         fields = driver.requirements.requested_fields

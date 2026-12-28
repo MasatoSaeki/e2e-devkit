@@ -1,4 +1,4 @@
-"""NAVSIM metric versions and selection, extended comfort on plan pairs, and the frozen scoring window (its history length is a parameter of the comfort metric)."""
+"""NAVSIM metric versions and selection, extended comfort on plan pairs, and the comfort verdicts of NAVSIM's own code."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.comfort import (
     ego_is_comfortable_torch,
     extended_comfort_torch,
 )
+from e2e_devkit.evaluation.evaluators.proposal_score.kernels.navsim import _ego_progress
 from e2e_devkit.evaluation.evaluators.proposal_score.scorer import T4NavSimScorer
 from e2e_devkit.evaluation.evaluators.proposal_score.types import (
     NAVSIM_V1_METRICS,
@@ -152,6 +153,47 @@ def test_extended_comfort_scores_a_pair_of_consecutive_plans():
     assert differing < same
 
 
+# The verdicts of NAVSIM's own ``ego_is_two_frame_extended_comfort`` (tag v2.2) on ``_drive_pair``.
+NAVSIM_EXTENDED_COMFORT = [
+    # extra waves of the longitudinal and lateral acceleration and of the heading; 1 and 5 steps later
+    (0, 0, 0, True, True),
+    (0.5, 0, 0, True, False),
+    (0.9, 0, 0, False, False),
+    (1.1, 0, 0, False, False),
+    (-1.5, 0, 0, False, False),
+    (0, 0.5, 0, True, True),
+    (0, 0.9, 0, False, False),
+    (0, 1.2, 0, False, False),
+    (0, 0, 0.02, True, True),
+    (0, 0, 0.04, False, False),
+    (0, 0, 0.06, False, False),
+    (0, 0, 0.1, False, False),
+    (0.4, 0.4, 0.02, True, True),
+]
+
+
+def _drive_pair(accel, lateral, turn, shift):
+    """Two drives of 4 s at 10 Hz, the second ``shift`` steps later with an extra wave in each signal."""
+    times = np.arange(41 + shift) * 0.1
+    states = np.zeros((41 + shift, reference.STATE_SIZE))
+    states[:, reference.STATE_ACC_X] = np.sin(1.5 * times)
+    states[:, reference.STATE_ACC_Y] = 0.5 * np.cos(times)
+    states[:, reference.STATE_HEADING] = 0.1 * np.sin(times)
+    previous, current = states[:41], states[shift:].copy()
+    current[:, reference.STATE_ACC_X] += accel * np.cos(2.0 * times[:41])
+    current[:, reference.STATE_ACC_Y] += lateral * np.sin(2.0 * times[:41])
+    current[:, reference.STATE_HEADING] += turn * np.sin(2.0 * times[:41])
+    return torch.as_tensor(previous), torch.as_tensor(current)
+
+
+@pytest.mark.parametrize("column, shift", [(3, 1), (4, 5)])
+def test_extended_comfort_gives_the_verdicts_of_navsims_own_code(column, shift):
+    pairs = [_drive_pair(*row[:3], shift) for row in NAVSIM_EXTENDED_COMFORT]
+    previous, current = (torch.stack(drives) for drives in zip(*pairs, strict=True))
+    verdicts = extended_comfort_torch(previous, current, 0.1, shift)
+    assert verdicts.bool().tolist() == [row[column] for row in NAVSIM_EXTENDED_COMFORT]
+
+
 class TestLaneChangeExemption:
     """The mask's alignment and widening, which nothing else would catch.
 
@@ -198,6 +240,28 @@ class TestLaneChangeExemption:
         assert self._mask(indicators) == [1, 0, 0, 0, 0]
 
 
+def test_ego_progress_of_a_batch_is_the_reference_s_for_each_plan():
+    """Recorded drives that wait, stop, turn back or never move, and plans that fall short of them, pass them or reverse."""
+    rng = np.random.default_rng(0)
+    heading = np.cumsum(rng.uniform(-0.6, 0.6, (64, 41)), axis=1)
+    step = rng.uniform(0.0, 1.0, (64, 41))
+    step[::4, :15] = 0.0
+    step[1::4, 25:] = 0.0
+    step[2] = 0.0
+    step[3::4, 20:] *= -1.0
+    drives = np.stack(
+        [np.cumsum(step * np.cos(heading), 1), np.cumsum(step * np.sin(heading), 1), heading], -1
+    )
+    plans = drives * rng.uniform(-0.5, 1.8, (64, 1, 1)) + rng.normal(0.0, 0.3, drives.shape)
+    expected = [
+        reference.ego_progress_with_gate(plan, drive)[0]
+        for plan, drive in zip(plans, drives, strict=True)
+    ]
+    actual = _ego_progress(torch.from_numpy(plans), torch.from_numpy(drives))
+    np.testing.assert_allclose(actual.numpy(), expected, rtol=0, atol=1e-12)
+    assert {0.0, 1.0} < set(expected)
+
+
 def test_extended_comfort_matches_the_navsim_reference_on_noisy_plan_pairs():
     """The torch kernel gives the NumPy reference's verdict, on pairs that fail it and pairs that pass."""
     from e2e_devkit.evaluation.evaluators.proposal_score.kernels.comfort import (
@@ -231,30 +295,47 @@ def test_extended_comfort_matches_the_navsim_reference_on_noisy_plan_pairs():
     assert {expected for expected, _ in verdicts} == {0.0, 1.0}
 
 
-def _swept_states(n_history: int, amplitude: float):
-    """One 4 s plan at 10 Hz behind ``n_history`` frames of history."""
-    total = n_history + 40
-    times = np.arange(total) * 0.1
-    states = np.zeros((total, reference.STATE_SIZE))
-    states[:, reference.STATE_ACC_X] = amplitude * np.sin(0.8 * times)
-    states[:, reference.STATE_ACC_Y] = 0.5 * amplitude * np.cos(2.4 * times)
+# The six verdicts of NAVSIM's own ``ego_is_comfortable`` (tags v1.1 and v2.2) on states of
+# ``_comfort_states``. Their angular rates are zero, so v2's move to the box centre changes nothing.
+NAVSIM_COMFORT = [
+    # wave, pulse, pulse rows, lateral, turn, v1.1, v2
+    (1.0, 0, 0, 1.0, 0.1, "111111", "111111"),
+    (3.0, 0, 0, 1.0, 0.1, "111111", "011011"),
+    (5.0, 0, 0, 1.0, 0.1, "011111", "010011"),
+    (0, -5.0, 6, 0, 0, "111111", "011011"),
+    (0, -6.0, 4, 0, 0, "111111", "011111"),
+    (0, -3.0, 8, 0, 0, "111111", "111111"),
+    (0, -3.0, 3, 0, 0, "111111", "111111"),
+    (0, 4.0, 5, 0, 0, "111111", "011111"),
+    (0, 2.0, 12, 0, 0, "111111", "111111"),
+    (0, -9.0, 10, 0, 0, "011011", "010011"),
+    (0, 0, 0, 4.0, 0, "111111", "110111"),
+    (0, 0, 0, 5.5, 0, "101111", "100111"),
+    (0, 0, 0, 8.0, 0, "101111", "100111"),
+    (0, 0, 0, 0, 0.3, "111111", "111111"),
+    (0, 0, 0, 0, 0.46, "111100", "111100"),
+    (0, 0, 0, 0, 0.6, "111100", "111100"),
+    (2.0, -2.0, 4, 3.0, 0.2, "111111", "111011"),
+    (0.5, 0, 0, 0.5, 0, "111111", "111111"),
+]
+
+
+def _comfort_states(wave, pulse, rows, lateral, turn):
+    """4 s at 10 Hz: a longitudinal wave with one square pulse, a lateral wave and a weaving heading."""
+    times = np.arange(41) * 0.1
+    states = np.zeros((41, reference.STATE_SIZE))
+    states[:, reference.STATE_ACC_X] = wave * np.sin(1.5 * times)
+    states[15 : 15 + rows, reference.STATE_ACC_X] += pulse
+    states[:, reference.STATE_ACC_Y] = lateral * np.cos(2.0 * times)
+    states[:, reference.STATE_HEADING] = turn * np.sin(2.0 * times)
     return states, times
 
 
-def test_the_history_length_moves_the_comfort_verdict_and_the_kernel_agrees():
-    """``ego_is_comfortable`` smooths with ``window_length=n_time`` -- history states plus the
-    plan's -- so the history count is a smoothing parameter applied to the plan itself, and a
-    scorer that let it follow the model would give every model its own ruler."""
-    flips = 0
-    for amplitude in np.arange(1.0, 6.0, 0.25):
-        verdicts = {}
-        for n_history in (30, 14):
-            states, times = _swept_states(n_history, amplitude)
-            expected = reference.ego_is_comfortable(states[None], times)[0]
-            actual = ego_is_comfortable_torch(
-                torch.as_tensor(states).unsqueeze(0), torch.as_tensor(times)
-            )[0].numpy()
-            np.testing.assert_array_equal(actual, expected)
-            verdicts[n_history] = actual
-        flips += not (verdicts[30] == verdicts[14]).all()
-    assert flips, "the history length must change the comfort verdict, or it could be a knob"
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_comfort_gives_the_verdicts_of_navsims_own_code(version):
+    states, times = zip(*(_comfort_states(*row[:5]) for row in NAVSIM_COMFORT), strict=True)
+    expected = [[flag == "1" for flag in row[5 + (version == "v2")]] for row in NAVSIM_COMFORT]
+    batch = np.stack(states)
+    actual = ego_is_comfortable_torch(torch.as_tensor(batch), torch.as_tensor(times[0]), version)
+    np.testing.assert_array_equal(actual.numpy(), expected)
+    np.testing.assert_array_equal(reference.ego_is_comfortable(batch, times[0], version), expected)

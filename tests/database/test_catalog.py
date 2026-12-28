@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from dataclasses import replace
 from pathlib import Path
@@ -138,6 +139,30 @@ class TestBuildStaging:
         with open_catalog(out) as catalog:
             assert catalog.manifest["rows"]["scene"] == 1
         assert not list(out.parent.glob(".catalog.staging.*"))
+
+    @pytest.mark.parametrize(
+        ("root_is", "globs", "message"),
+        [
+            ("gone", None, "is not a directory$"),
+            ("empty", None, "^no scene .* under .*/root$"),
+            ("full", ("other/*",), r"^no scene .* under .*/root with globs \['other/\*'\]$"),
+        ],
+    )
+    def test_a_build_without_scenes_is_refused_and_keeps_the_published_catalog(
+        self, tmp_path, root_is, globs, message
+    ):
+        root, out = tmp_path / "root", tmp_path / "catalog"
+        make_scene(root)
+        build(root, out)
+        published = resolve(out)
+        if root_is != "full":
+            root.rename(tmp_path / "elsewhere")
+        if root_is == "empty":
+            root.mkdir()
+        with pytest.raises(FileNotFoundError, match=message):
+            build(root, out, globs=globs)
+        assert resolve(out) == published
+        assert version_dirs(out) == [published]
 
     def test_failed_rebuild_removes_staging_and_preserves_published_catalog(
         self, mutable_catalog, tmp_path, monkeypatch
@@ -386,6 +411,52 @@ class TestCheck:
             report = opened.check()
         assert any("name no scene" in p["problem"] for p in report["problems"])
 
+    @pytest.mark.parametrize(
+        ("damage", "problem"),
+        [
+            (lambda file: file.unlink(), "its directory holds no Parquet file"),
+            (lambda file: file.write_bytes(b""), "too small to be a Parquet file"),
+            (lambda file: shutil.rmtree(file.parent), "0 rows, the manifest records "),
+            (lambda file: shutil.copy(file, file.with_name("x.parquet")), "the manifest records "),
+        ],
+        ids=["no file left", "an unreadable file", "no directory", "a file twice"],
+    )
+    def test_check_reports_a_table_that_is_not_what_was_built(
+        self, mutable_catalog, capsys, damage, problem
+    ):
+        from e2e_devkit.cli import main
+
+        damage(resolve(mutable_catalog) / "frame" / "00000.parquet")
+        assert main(["database", "catalog", "check", "--catalog", str(mutable_catalog)]) == 1
+        found = json.loads(capsys.readouterr().out)["problems"]
+        assert [p["table"] for p in found] == ["frame"]
+        assert problem in found[0]["problem"]
+
+    @pytest.mark.parametrize("column", [0, -1], ids=["the first column", "the last column"])
+    def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog, column):
+        import pyarrow.parquet as pq
+
+        file = resolve(mutable_catalog) / "frame" / "00000.parquet"
+        footer = pq.read_metadata(file)
+        chunk = footer.row_group(0).column(column % footer.num_columns)
+        start = chunk.dictionary_page_offset or chunk.data_page_offset
+        data = bytearray(file.read_bytes())
+        data[start : start + chunk.total_compressed_size] = b"\xff" * chunk.total_compressed_size
+        file.write_bytes(bytes(data))
+        with open_catalog(mutable_catalog) as opened:
+            assert {p["table"] for p in opened.check()["problems"]} == {"frame"}
+
+    def test_check_reports_a_missing_dataset_index(self, mutable_catalog):
+        (resolve(mutable_catalog) / "dataset" / "index.json").unlink()
+        with open_catalog(mutable_catalog) as opened:
+            problems = opened.check()["problems"]
+        assert problems == [{"table": "dataset/index.json", "problem": "the file is missing"}]
+
+    def test_check_reports_an_unreadable_scene_table(self, mutable_catalog):
+        (resolve(mutable_catalog) / "scene" / "00000.parquet").unlink()
+        with open_catalog(mutable_catalog) as opened:
+            assert [p["table"] for p in opened.check()["problems"]] == ["scene"]
+
 
 class TestReading:
     def test_the_escape_hatch_runs_arbitrary_select(self, catalog):
@@ -405,6 +476,83 @@ class TestReading:
         with open_catalog(catalog) as cat:
             summary = cat.summary()
         assert summary["root"] and summary["rows"]["scene"] == 2
+
+
+class TestSqlCommand:
+    """``catalog sql`` and ``--where`` run one statement that reads, once."""
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "COPY (SELECT 1) TO '{out}'",
+            "EXPLAIN ANALYZE COPY (SELECT 1) TO '{out}'",
+            "SELECT 1; COPY (SELECT 1) TO '{out}'",
+            "CREATE TABLE t AS SELECT 1; SELECT * FROM t",
+            "ATTACH '{out}'",
+            "INSTALL '{out}'",
+            "SET memory_limit = '1GB'",
+            "",
+        ],
+    )
+    def test_a_statement_that_does_more_than_read_is_refused(
+        self, catalog, tmp_path, capsys, statement
+    ):
+        from e2e_devkit.cli import main
+
+        out = tmp_path / "written"
+        argv = ["database", "catalog", "sql", statement.format(out=out), "--catalog", str(catalog)]
+        assert main(argv) == 2
+        assert (
+            capsys.readouterr()
+            .err.splitlines()[-1]
+            .startswith("t4e2e: error: a catalog runs only one ")
+        )
+        assert not out.exists()
+
+    def test_a_where_predicate_cannot_add_a_statement(self, catalog, tmp_path, capsys):
+        from e2e_devkit.cli import main
+
+        out = tmp_path / "written"
+        where = f"true; COPY (SELECT 1) TO '{out}' --"
+        argv = ["database", "catalog", "scenes", "--catalog", str(catalog), "--where", where]
+        assert main(argv) == 2
+        assert not out.exists()
+
+    @pytest.mark.parametrize(
+        ("statement", "params", "header"),
+        [
+            ("SELECT scene_id AS a, scene_id AS a FROM scene WHERE scene_id = ?", ["1"], "a\ta"),
+            ("WITH s AS (SELECT scene_id FROM scene) FROM s", [], "scene_id"),
+            ("DESCRIBE scene", [], "column_name\tcolumn_type\tnull\tkey\tdefault\textra"),
+            ("PRAGMA table_info('scene')", [], "cid\tname\ttype\tnotnull\tdflt_value\tpk"),
+        ],
+    )
+    def test_a_statement_that_reads_prints_its_column_names_and_rows(
+        self, catalog, capsys, statement, params, header
+    ):
+        from e2e_devkit.cli import main
+
+        argv = ["database", "catalog", "sql", statement, *params, "--catalog", str(catalog)]
+        assert main(argv) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0] == header and len(lines) > 1
+
+    def test_the_statement_runs_once(self, catalog, monkeypatch):
+        import duckdb
+
+        from e2e_devkit.cli import main
+
+        runs = []
+        execute = duckdb.DuckDBPyConnection.execute
+
+        def counted(connection, *args):
+            runs.append(args)
+            return execute(connection, *args)
+
+        monkeypatch.setattr(duckdb.DuckDBPyConnection, "execute", counted)
+        argv = ["database", "catalog", "sql", "SELECT 1", "--catalog", str(catalog)]
+        assert main(argv) == 0
+        assert len(runs) == 1
 
 
 class TestWhichDirectoriesAreScenes:
@@ -824,6 +972,25 @@ class TestBoundedBuild:
         consumer.join(10)
         assert [r["scene"] for r in results] == [str(i) for i in range(total)]
 
+    @pytest.mark.parametrize(("scenes", "pools"), [(1, []), (3, [3])])
+    def test_a_build_starts_no_more_workers_than_it_has_scenes(
+        self, tmp_path, monkeypatch, scenes, pools
+    ):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from e2e_devkit.database.catalog import build as build_module
+
+        sizes = []
+        monkeypatch.setattr(
+            build_module,
+            "process_pool",
+            lambda workers: sizes.append(workers) or ThreadPoolExecutor(workers),
+        )
+        for index in range(scenes):
+            make_scene(tmp_path / "root", name=f"scene-{index}")
+        build(tmp_path / "root", tmp_path / "catalog", workers=8)
+        assert sizes == pools
+
     def test_an_oversized_iterable_flushes_incrementally(self, tmp_path, monkeypatch):
         import pyarrow as pa
 
@@ -942,6 +1109,28 @@ def test_a_built_catalog_partitions_boxes_by_the_scenes_source(tmp_path):
         tracks = opened.sql("SELECT track_key, label FROM track")
         assert tracks == [("car", 2)]
         assert opened.sql("SELECT count(*) FROM agent_box WHERE track_id IS NULL")[0][0] == 0
+
+
+def test_a_scene_that_fails_partway_leaves_its_path_and_error_only(tmp_path, monkeypatch):
+    from e2e_devkit.database.catalog import scan
+
+    def fail(*_):  # the last reader of a scan, after the frames and cameras are read
+        raise ValueError("cannot read the boxes")
+
+    monkeypatch.setattr(scan, "_box_rows", fail)
+    make_scene(tmp_path / "root")
+    manifest = build(tmp_path / "root", tmp_path / "catalog")
+    assert {name for name, count in manifest["rows"].items() if count} == {"scene"}
+    with open_catalog(tmp_path / "catalog") as opened:
+        row = opened.rows("SELECT readable, vehicle_id, n_frames, error FROM scene")
+    assert row == [
+        {
+            "readable": False,
+            "vehicle_id": None,
+            "n_frames": None,
+            "error": "ValueError: cannot read the boxes",
+        }
+    ]
 
 
 def test_a_scene_whose_index_states_no_digest_is_unreadable_not_unidentified(tmp_path):

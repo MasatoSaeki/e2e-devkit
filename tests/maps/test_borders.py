@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 import torch
 from lanelet2.core import LaneletMap, LineString3d, Point3d
 from t4scene.data.map import MapData
@@ -24,10 +25,8 @@ def _map(*lines):
 
 def _segments(data):
     """The segments as read before they were shared per map: every one rebuilt from the lines."""
-    lines = [line[:, :2] for line in border_lines(data)]
-    native = np.concatenate([np.stack((line[:-1], line[1:]), 1) for line in lines])
-    flat = np.concatenate((native.reshape(-1, 2), np.zeros((len(native) * 2, 1))), 1)
-    return float64(project_points(float64(flat), float64(origin_matrix(data)))).reshape(-1, 2, 2)
+    native = np.concatenate([np.stack((line[:-1], line[1:]), 1) for line in border_lines(data)])
+    return float64(project_points(float64(native), float64(origin_matrix(data)))).reshape(-1, 2, 2)
 
 
 def _heights(data):
@@ -51,6 +50,18 @@ def test_each_registration_of_one_map_gets_its_own_border_frame():
     assert not torch.equal(
         border_segments(data), border_segments(replace(data, global_origin_3d=tilted))
     )
+
+
+def test_a_pitched_registration_moves_a_border_by_its_height():
+    data = _map(("road_border", [(0, 0, 10), (4, 0, 10)]))
+    # A turn of 30 degrees about y: x becomes x cos 30 + z / 2.
+    cos = np.sqrt(3) / 2
+    pitched = np.array([[cos, 0, 0.5, 0], [0, 1, 0, 0], [-0.5, 0, cos, 0], [0, 0, 0, 1]])
+    data = replace(data, global_origin_3d=pitched)
+    expected = float64([[[5.0, 0.0], [5.0 + 4 * cos, 0.0]]])
+    assert torch.allclose(border_segments(data), expected, rtol=0, atol=1e-12)
+    with pytest.raises(ValueError, match="requires observed elevation"):
+        border_segments(replace(data, has_elevation=False))
 
 
 def test_a_map_without_borders_has_no_segments():

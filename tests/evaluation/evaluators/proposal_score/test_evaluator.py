@@ -105,6 +105,7 @@ def test_unequal_episodes_reload_and_aggregate_original_anchors():
     )
     records = [record(t) for t in (0, 0.5, 1, 1.5)]
     # One later prediction stops: averaging episode averages would weight it incorrectly.
+    # The vehicle that follows it still rolls on from 5 m/s.
     records[-1].planner_output.poses[:] = 0
     results = evaluator.evaluate_batch(
         [
@@ -130,7 +131,9 @@ def test_unequal_episodes_reload_and_aggregate_original_anchors():
         for r in results
     ]
     pooled = evaluator.aggregate(reloaded)
-    assert pooled == {"num_scenes": 3, "ego_progress": pytest.approx(2 / 3)}
+    stopped = anchors[-1]["values"]["ego_progress"]
+    assert 0 < stopped < 0.5
+    assert pooled == {"num_scenes": 3, "ego_progress": pytest.approx((2 + stopped) / 3)}
     assert pooled == evaluator.aggregate([whole])
     with pytest.raises(ValueError, match="matching proposal_score"):
         evaluator.aggregate([EvaluatorResult(metrics=results[0].metrics)])
@@ -184,11 +187,15 @@ def test_requirements_follow_metric_selection_and_ttc_evidence():
     )
     scene = evaluator.episode_requirements.planning_records.planning_scene
     assert scene.fields == {"ego"} and scene.future_frames == 40
-    evaluator = ProposalScoreEvaluator(
-        T4NavSimScorerConfig(device="cpu", metric_names=["time_to_collision_within_bound"])
-    )
-    scene = evaluator.episode_requirements.planning_records.planning_scene
-    assert scene.fields == {"ego", "map", "annotations"} and scene.future_frames == 49
+    for version, future_frames in (("v1", 49), ("v2", 40)):
+        evaluator = ProposalScoreEvaluator(
+            T4NavSimScorerConfig(
+                device="cpu", version=version, metric_names=["time_to_collision_within_bound"]
+            )
+        )
+        scene = evaluator.episode_requirements.planning_records.planning_scene
+        assert scene.fields == {"ego", "map", "annotations"}
+        assert scene.future_frames == future_frames
 
 
 @pytest.mark.parametrize(

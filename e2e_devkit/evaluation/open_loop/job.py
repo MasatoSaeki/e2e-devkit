@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -14,8 +15,9 @@ import torch
 from t4scene import PlanningOutput, PlanningOutputMetadata, PlanningOutputs
 from t4scene.data.array_ops import to_numpy
 
-from e2e_devkit.common.artifact_io import fingerprint, write_json_atomic
+from e2e_devkit.common.artifact_io import fingerprint, read_mapping, write_json_atomic
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     EXECUTION_SETTINGS,
     RankInfo,
@@ -117,10 +119,10 @@ def _evaluation_runner(config: SceneOpenLoopConfig) -> EvaluationRunner:
 
 
 def _refuse_recorded_output(config: SceneOpenLoopConfig, root: Path) -> None:
-    """Refuse an output directory whose recording this run would orphan."""
-    if (config.recording == "none" or (root / "report.json").exists()) and any(
-        root.glob("rank-*/recording")
-    ):
+    """Refuse an output directory whose recording this run would orphan or mix with its own."""
+    # The other ranks of a recorded run write beside this one until their report is merged.
+    replaces_run = config.recording == "none" or (root / "report.json").exists()
+    if any(root.glob(f"rank-{'*' if replaces_run else config.rank}/recording")):
         raise FileExistsError(f"{root} contains a recording. Choose a fresh output directory.")
 
 
@@ -222,12 +224,12 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
     root = Path(config.output)
     destination = root / f"rank-{config.rank}"
     _refuse_recorded_output(config, root)
-    recording = (
-        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
-    )
     writer = ResultWriter(destination)
     _remove_stale_outputs(destination, root)
     writer.reset()
+    recording = (
+        EvaluationRunWriter(destination / "recording") if config.recording != "none" else None
+    )
     driver: Driver | None = None
     inference_identity: dict[str, Any] | None = None
     records: list[tuple[EvaluationResult, dict[str, Any]]] = []
@@ -259,13 +261,13 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         drawers: ProcessPoolExecutor,
         output: PlanningOutput | None = None,
     ) -> None:
-        # Keep scored results durable even if the process stops during drawing.
-        writer.write_result(result, info)
         records.append((result, info))
         if output is None or not should_draw(result):
+            writer.write_result(result, info)
             release_diagnostics(evaluators, result)
             return
-        # One drawing batch at most. Waiting here bounds retained results.
+        # `finish_drawing` writes a drawn case, with its picture's path or its drawing error.
+        # One drawing batch at most. Waiting here bounds retained and unwritten results.
         if len(drawing) >= config.batch_size:
             finish_drawing()
         path = writer.visualization_path(info)
@@ -383,9 +385,29 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         summary = _rank_summary(config, records, evaluation, expected, inference_identity)
         _write_rank_files(config, destination, summary, source.input)
         return summary
+    except BaseException:
+        # Without a recorded case it holds at most the maps of one that failed.
+        if recording is not None and not any(recording.root.glob("cases/*")):
+            shutil.rmtree(recording.root, ignore_errors=True)
+        raise
     finally:
         if isinstance(driver, Closes):
             driver.close()  # type: ignore[unreachable]
+
+
+def _changed_settings(config: SceneOpenLoopConfig, folder: Path) -> list[str]:
+    """The settings that the rank of ``folder`` ran with another value than ``config`` has.
+
+    None are known without the rank's ``config.json``.
+    """
+    ran = read_mapping(folder / "config.json")
+    if not ran:
+        return []
+    return [
+        name
+        for name, value in asdict(config).items()
+        if name not in EXECUTION_SETTINGS and fingerprint(ran.get(name)) != fingerprint(value)
+    ]
 
 
 def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
@@ -398,9 +420,15 @@ def merge(config: SceneOpenLoopConfig) -> dict[str, Any]:
     # diagnostics, is read again one case at a time for the report's details.
     cases: list[tuple[Path, int, EvaluationResult, dict[str, Any]]] = []
     folders = [output / f"rank-{rank}" for rank in range(config.world_size)]
-    summaries = read_rank_records(
-        [folder / "summary.json" for folder in folders], run=expected_fingerprint
-    )
+    try:
+        summaries = read_rank_records(
+            [folder / "summary.json" for folder in folders], run=expected_fingerprint
+        )
+    except ValueError as error:
+        changed = {f.name: names for f in folders if (names := _changed_settings(config, f))}
+        if not changed:
+            raise
+        raise DevkitError(f"{error}; settings unlike this configuration: {changed}") from error
     for rank, (folder, summary) in enumerate(zip(folders, summaries, strict=True)):
         saved = {}
         for offset, record in case_lines(folder):

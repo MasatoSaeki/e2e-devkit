@@ -28,7 +28,6 @@ from e2e_devkit.data.plans import (
     validate_scene_sampling,
 )
 from e2e_devkit.data.scene_times import require_grid_times
-from e2e_devkit.evaluation.contacts.collisions import ttc_projection_steps
 from e2e_devkit.evaluation.evaluators.proposal_score.constants import (
     LANE_KEEPING_DEVIATION_M,
     LANE_KEEPING_HORIZON_S,
@@ -44,7 +43,6 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.comfort import (
     ego_is_comfortable_torch,
     extended_comfort_torch,
 )
-from e2e_devkit.evaluation.evaluators.proposal_score.kernels.geometry import TorchPolyline
 from e2e_devkit.evaluation.evaluators.proposal_score.kernels.oracle import (
     VehicleTensors,
     WindowScene,
@@ -80,7 +78,8 @@ from e2e_devkit.evaluation.evaluators.proposal_score.window_arrays import (
 from e2e_devkit.evaluation.object_kinds import object_kinds
 from e2e_devkit.geometry.angles import yaw_to_cos_sin
 from e2e_devkit.geometry.polygons import points_in_polygons, polygons_containing
-from e2e_devkit.geometry.segments import segment_projection
+from e2e_devkit.geometry.polylines import arc_at_projection
+from e2e_devkit.geometry.segments import nearest_segment, segment_projection
 from e2e_devkit.geometry.transforms import rotate
 from e2e_devkit.maps.native import per_map
 from e2e_devkit.maps.queries import drivable_compliance, traffic_light_compliance
@@ -197,8 +196,12 @@ def score_navsim_batch(
             config,
             dtype,
         )
+        # As in NAVSIM, every metric judges the simulated drives, not the poses they follow.
+        plan = model_states[..., :3]
         if human is None:
             human_states = None
+        else:
+            human = human_states[..., :3]
     else:
         model_states, human_states = None, None
     if simulated is not None and model_states is not None:
@@ -258,15 +261,7 @@ def _build_batch_context(
         and required_metrics.intersection(NAVSIM_COMPONENT_METRICS)
     )
     needs_states = bool(
-        required_metrics.intersection(
-            {
-                "no_at_fault_collisions",
-                "drivable_area_compliance",
-                "time_to_collision_within_bound",
-                "history_comfort",
-            }
-        )
-        or (config.version == "v1" and "history_comfort" in required_metrics)
+        required_metrics.intersection(NAVSIM_COMPONENT_METRICS)
         or (
             "extended_comfort" in required_metrics
             and any(value is not None for value in previous_plans or ())
@@ -522,7 +517,7 @@ def _history_comfort_rows(
         )
         combined = torch.cat((_states_from_poses(local, dt), states[rows]), dim=1)
         times = torch.arange(combined.shape[1], device=states.device, dtype=states.dtype) * dt
-        values[rows] = ego_is_comfortable_torch(combined, times).all(dim=-1).to(states.dtype)
+        values[rows] = ego_is_comfortable_torch(combined, times, "v2").all(dim=-1).to(states.dtype)
     return values
 
 
@@ -610,6 +605,9 @@ def _dense_poses(plans: Sequence[PlanningOutput], config: Any) -> np.ndarray:
             np.stack([to_numpy(plans[index].poses[0]) for index in indices]).astype(np.float64)
         )
         values[indices, 1:] = resample_poses(poses, source_ns, count, interval_ns).numpy()
+    # NaN compares false with every threshold, so the metrics would pass it.
+    if not np.isfinite(values).all():
+        raise ValueError(f"plan poses must be finite over the {config.horizon_s:g}s of PDM scoring")
     return values
 
 
@@ -666,7 +664,7 @@ def _annotation_window(
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[Sequence[str | None] | None]]:
     """The boxes, labels and track IDs of each annotation frame the metrics read, padded to the TTC lookahead."""
     needs_annotations = bool(set(required_metrics) & OBJECT_METRICS)
-    observation_frames = int(config.num_steps) + ttc_projection_steps(config.interval_s)[-1] + 1
+    observation_frames = int(config.num_steps) + config.ttc_lookahead_steps + 1
     required_annotations = (
         observation_frames
         if "time_to_collision_within_bound" in required_metrics
@@ -927,7 +925,7 @@ def _components(
     metric_names: Collection[str],
     history_comfort: Optional[torch.Tensor],
 ) -> dict[str, torch.Tensor]:
-    """Each metric `(B,)` of the items' plans `(B, T, 3)` with their simulated `states` `(B, T, 11)`, the items scored together."""
+    """Each metric `(B,)` of the items' drives `(B, T, 3)` with their simulated `states` `(B, T, 11)`, the items scored together."""
     required = set(metric_names)
     components: Optional[torch.Tensor] = None
     if required & OBJECT_METRICS:
@@ -971,12 +969,7 @@ def _components(
     if "ego_progress" in required:
         if human_poses is None:
             raise ValueError("ego progress requires a human reference plan")
-        values["ego_progress"] = torch.stack(
-            [
-                _ego_progress(poses[index], human_poses[index], config)
-                for index in range(len(prepared))
-            ]
-        )
+        values["ego_progress"] = _ego_progress(poses, human_poses)
     if "time_to_collision_within_bound" in required:
         values["time_to_collision_within_bound"] = _component_value(components, 1)
     if "lane_keeping" in required:
@@ -987,7 +980,7 @@ def _components(
                 raise ValueError("history comfort requires simulated states")
             times = torch.arange(states.shape[1], device=states.device, dtype=states.dtype)
             values["history_comfort"] = (
-                ego_is_comfortable_torch(states, times * float(config.interval_s))
+                ego_is_comfortable_torch(states, times * float(config.interval_s), "v1")
                 .all(dim=-1)
                 .to(states.dtype)
             )
@@ -1004,14 +997,14 @@ def _component_value(components: Optional[torch.Tensor], index: int) -> torch.Te
     return components[:, index]
 
 
-def _ego_progress(poses: torch.Tensor, reference: torch.Tensor, config: Any) -> torch.Tensor:
-    line = TorchPolyline(reference[:, :2])
-    endpoints = torch.stack((poses[0, :2], poses[-1, :2]))
-    progress = line.project(endpoints)
-    raw = (progress[1] - progress[0]).clamp(min=0.0)
-    reference_end = line.project(torch.stack((reference[0, :2], reference[-1, :2])))
-    denominator = (reference_end[1] - reference_end[0]).clamp(min=0.0)
-    maximum = torch.maximum(raw, denominator)
+def _ego_progress(poses: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    """The progress `(B,)` of each plan `(B, T, 3)` along its recorded drive `(B, T, 3)`, over the longer of the two; 1 when neither is longer than the threshold."""
+    line = reference[..., :2]
+    ends = torch.cat((poses[:, [0, -1], :2], line[:, [0, -1]]), dim=1)
+    nearest, _, _ = nearest_segment(ends, line[:, :-1], line[:, 1:])
+    start, stop, line_start, line_stop = arc_at_projection(ends, line, nearest).unbind(1)
+    raw = (stop - start).clamp(min=0.0)
+    maximum = torch.maximum(raw, line_stop - line_start)
     return torch.where(
         maximum > PROGRESS_DISTANCE_THRESHOLD,
         (raw / maximum.clamp_min(1.0e-12)).clamp(0.0, 1.0),
@@ -1036,7 +1029,7 @@ def _drivable_area(poses: torch.Tensor, prepared: _PreparedScene) -> torch.Tenso
 def _driving_direction(
     poses: torch.Tensor, prepared: Sequence[_PreparedScene], config: Any
 ) -> torch.Tensor:
-    """The driving direction compliance `(B,)` of each item's plan `(B, T, 3)`.
+    """The driving direction compliance `(B,)` of each item's drive `(B, T, 3)`.
 
     It is NaN for an item whose scene has no route lane. The route test is per item (each has its
     own lanes); the rest is one pass over the items that have one.
@@ -1097,7 +1090,7 @@ def _route_coverage(
 def _lane_keeping(
     poses: torch.Tensor, prepared: Sequence[_PreparedScene], config: Any
 ) -> torch.Tensor:
-    """The lane keeping score `(B,)` of each item's plan `(B, T, 3)`.
+    """The lane keeping score `(B,)` of each item's drive `(B, T, 3)`.
 
     It is NaN for an item whose scene has no route centerline. The distances to the route and to
     the intersections are per item (each has its own map); the rest is one pass over the items

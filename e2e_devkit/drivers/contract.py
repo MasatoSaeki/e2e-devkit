@@ -26,6 +26,7 @@ from t4scene.data.model_data import ModelData
 from t4scene.protobuf import t4_scene_pb2 as pb
 from t4scene.requirements import SceneRequirements
 
+from e2e_devkit.common.devices import resolve_device
 from e2e_devkit.data.t4.stored import NO_SENSORS, SensorRequest
 from e2e_devkit.data.window_id import plan_key
 
@@ -244,8 +245,8 @@ class TorchPlanner(Planner):
     paying for a checkpoint, and a batch that fails to build never loads one.
     """
 
-    def __init__(self, device: Union[str, torch.device] = "cpu") -> None:
-        self.device = torch.device(device)
+    def __init__(self, device: Union[str, torch.device] = "auto") -> None:
+        self.device = resolve_device(device)
         self._model: Any = None
 
     @abstractmethod
@@ -550,13 +551,18 @@ class SessionDriver(ModelDriver):
         finally:
             # Cleanup is part of batch success: attempt every temporary session.
             cleanup_error = None
-            for session in throwaway:
-                try:
-                    self.on_session_end(session)
-                except Exception as error:
-                    if cleanup_error is None:
-                        cleanup_error = error
-            if cleanup_error is not None:
-                if batch_error is not None:
-                    raise batch_error from cleanup_error
-                raise cleanup_error
+            try:
+                for session in throwaway:
+                    try:
+                        self.on_session_end(session)
+                    except Exception as error:
+                        if cleanup_error is None:
+                            cleanup_error = error
+                if cleanup_error is not None:
+                    if batch_error is not None:
+                        raise batch_error from cleanup_error
+                    raise cleanup_error
+            finally:
+                # An error's traceback holds this frame. If the frame held the error too, the
+                # failed batch would stay in memory until the garbage collector runs.
+                batch_error = cleanup_error = None

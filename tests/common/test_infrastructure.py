@@ -23,6 +23,7 @@ from e2e_devkit.common.provenance import devkit_stamp
 from e2e_devkit.common.timestamps import (
     GRID_TOLERANCE_NS,
     NOMINAL_INTERVAL_NS,
+    covering_steps,
     grid_steps,
     interval_to_ns,
     ns_to_s,
@@ -51,6 +52,15 @@ def test_a_timer_records_each_call_of_a_span_and_an_idle_timer_nothing():
     with idle.stage("plan"):
         pass
     assert idle.spans == {}
+
+
+def test_a_timer_keeps_the_time_of_a_span_that_raises():
+    now = [0.0]
+    timer = StageTimer(True, clock=lambda: now[0])
+    with pytest.raises(RuntimeError), timer.stage("read"):
+        now[0] += 2.0
+        raise RuntimeError("unreadable row")
+    assert timer.spans == {"read": [2.0]}
 
 
 def _threads_and_start_method() -> tuple[int, str]:
@@ -199,6 +209,14 @@ def test_interval_to_ns_refuses_a_fraction_of_a_nanosecond():
         interval_to_ns(1 / 3)
 
 
+@pytest.mark.parametrize("step_ns", [33_333_333, 33_333_334])
+def test_covering_steps_rounds_up_and_forgives_a_rounded_frame_interval(step_ns):
+    assert covering_steps(s_to_ns(0.3), step_ns) == 9
+    assert covering_steps(s_to_ns(0.31), step_ns) == 10
+    with pytest.raises(ValueError, match="longer than zero"):
+        covering_steps(s_to_ns(0.3), -step_ns)
+
+
 def test_grid_steps_counts_whole_steps_within_one_tolerance():
     assert grid_steps(s_to_ns(8.0), NOMINAL_INTERVAL_NS) == 80
     assert grid_steps(3 * NOMINAL_INTERVAL_NS + GRID_TOLERANCE_NS, NOMINAL_INTERVAL_NS) == 3
@@ -216,6 +234,14 @@ def test_auto_is_the_cpu_without_cuda_and_a_gpu_is_refused(monkeypatch):
             resolve_device(name)
     with pytest.raises(ValueError, match="not a torch device"):
         resolve_device("gpu")
+
+
+def test_a_gpu_the_process_does_not_see_is_refused(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    assert resolve_device("cuda:1") == torch.device("cuda", 1)
+    with pytest.raises(DevkitError, match="'cuda:2' does not exist: this process sees 2 CUDA"):
+        resolve_device("cuda:2")
 
 
 @pytest.mark.gpu

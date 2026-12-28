@@ -14,6 +14,7 @@ import yaml
 from t4scene.data.ego import EgoShape
 from t4scene.data.map import MapData
 
+from e2e_devkit.common.artifact_io import read_config
 from e2e_devkit.common.parallel import parallel_map
 from e2e_devkit.common.validation import require_int, require_text
 from e2e_devkit.data.t4.source import validate_scene_dataset
@@ -97,8 +98,7 @@ def _export(
 
         presets = Path(get_package_share_directory("t4scene_generation")) / "configs"
         profile = presets / f"{kind}.yaml"
-    profile_text = Path(profile).read_text()
-    config = yaml.safe_load(profile_text)
+    config = read_config(profile)
     visibility = "decision_snapshot" if kind == "window" else "all_observations"
     if (
         config["mode"] != kind
@@ -131,7 +131,7 @@ def _export(
         stage = Path(temporary) / "dataset"
         # Every worker reads exactly the configuration published with this dataset.
         profile = Path(temporary) / "profile.yaml"
-        profile.write_text(profile_text)
+        profile.write_text(yaml.safe_dump(config))
         write = partial(
             _write_group,
             output=stage,

@@ -17,7 +17,7 @@ from t4scene.data.array_ops import to_numpy
 from t4scene.requirements import SceneRequirements
 
 from e2e_devkit.common.devices import resolve_device
-from e2e_devkit.common.timestamps import NOMINAL_INTERVAL_NS, grid_steps, s_to_ns
+from e2e_devkit.common.timestamps import NOMINAL_INTERVAL_NS, grid_steps, s_to_ns, span_steps
 from e2e_devkit.common.validation import require_float
 from e2e_devkit.data.plans import (
     plan_horizon_ns,
@@ -49,14 +49,18 @@ from .evidence import (
 
 
 def behavior_parameters(
-    name: str, defaults: dict[str, float], overrides: dict[str, Any]
+    name: str,
+    defaults: dict[str, float],
+    overrides: dict[str, Any],
+    positive: frozenset[str] = frozenset(),
 ) -> dict[str, float]:
     """`defaults` updated by `overrides`, validated.
 
     An unknown key raises (`horizon_s` is always known), as does a value that is not a
-    non-negative finite number. `horizon_s` is 8 s when neither gives it; it must be positive and
-    a whole number of nominal steps (the Scene's own interval decides at evaluation). The result
-    always holds `horizon_s`, so a default written out and one left out are the same parameters.
+    non-negative finite number, or zero for a key of `positive`. `horizon_s` is 8 s when neither
+    gives it; it must be positive and a whole number of nominal steps (the Scene's own interval
+    decides at evaluation). The result always holds `horizon_s`, so a default written out and one
+    left out are the same parameters.
     """
     unknown = set(overrides) - (set(defaults) | {"horizon_s"})
     if unknown:
@@ -72,6 +76,7 @@ def behavior_parameters(
             or not isinstance(value, (int, float))
             or not np.isfinite(value)
             or value < 0
+            or (value == 0 and key in positive)
         ):
             raise ValueError(f"invalid behavior parameter: {key}")
     return parameters
@@ -129,6 +134,8 @@ class BehaviorEvaluator(Evaluator):
     """
 
     defaults: dict[str, float] = {}
+    positive_parameters: frozenset[str] = frozenset()
+    """The parameters for which zero is refused as well."""
     reference = False
     geometry = False
     geometry_keys: tuple[str, ...] | None = None
@@ -162,17 +169,15 @@ class BehaviorEvaluator(Evaluator):
     aggregate = staticmethod(macro_average)
 
     def __init__(self, **parameters: Any) -> None:
-        if self.scenes_batch and self.objects:
-            raise TypeError(
-                f"{type(self).__name__}: scenes_batch evaluators read no objects, whose clocks differ per Scene"
-            )
         self.device = resolve_device(parameters.pop("device", "auto"))
         self.map_range_m = parameters.pop("map_range_m", 200.0) if self.geometry else None
         if self.geometry:
             self.map_range_m = require_float(
                 self.map_range_m, "map_range_m", minimum=0.0, inclusive=False
             )
-        self.parameters = behavior_parameters(self.name, self.defaults, parameters)
+        self.parameters = behavior_parameters(
+            self.name, self.defaults, parameters, self.positive_parameters
+        )
 
     @property
     def requirements(self) -> EvaluatorRequirements:
@@ -203,13 +208,13 @@ class BehaviorEvaluator(Evaluator):
     def case_steps(self, span_s: float | None, step_ns: int) -> int:
         """The prediction steps of `step_ns` a case is judged on.
 
-        With a span it is the span rounded to whole steps, at least one. Without one it is the
-        configured horizon, which must be a whole number of steps.
+        With a span it is the span rounded to whole steps (`span_steps`), at least one. Without one
+        it is the configured horizon, which must be a whole number of steps.
         """
         if span_s is None:
-            horizon = self.parameters.get("horizon_s", DEFAULT_HORIZON_S)
+            horizon = self.parameters["horizon_s"]
             return grid_steps(s_to_ns(horizon), step_ns, "behavior horizon")
-        return max(1, round(s_to_ns(float(span_s)) / step_ns))
+        return max(1, span_steps(float(span_s), step_ns))
 
     def evaluate(self, inputs: EvaluatorInput) -> EvaluatorResult:
         return self.evaluate_batch([inputs])[0]
@@ -218,9 +223,9 @@ class BehaviorEvaluator(Evaluator):
         """Score each input as `evaluate` does, in as few kernel calls as possible.
 
         One call scores the stacked predictions of the inputs that have one span and read one map
-        evidence: one Scene, or the copies of it that `evidence_bases` groups (one Scene alone when
-        the kernel reads objects). With `scenes_batch`, every Scene of one `_grid_key` goes in one
-        call. The call runs on `device` when the kernel is torch only.
+        evidence: one Scene, or the copies of it that `evidence_bases` groups. With `scenes_batch`,
+        every Scene of one `_grid_key` goes in one call. The call runs on `device` when the kernel
+        is torch only.
         """
         if any(item.planning_scene is None or item.planner_output is None for item in inputs):
             raise ValueError("behavior evaluation needs Scene and a PlanningOutput")
@@ -254,7 +259,7 @@ class BehaviorEvaluator(Evaluator):
             scene = _planning_scene(item)
             if self.scenes_batch:
                 key = self._grid_key(item)
-            elif self.geometry and not self.objects:
+            elif self.geometry:
                 key = (id(bases[id(scene)]), item.span_s)
             else:
                 key = (id(scene), item.span_s)
@@ -275,12 +280,12 @@ class BehaviorEvaluator(Evaluator):
 
         The key is the Scene interval and the case grid. With `scenes_batch`, all grids of one
         span kind share a key (each sample is judged over its own span, on the longest grid),
-        unless the evidence reads the recorded future on the grid (`reference`).
+        unless the evidence reads the recorded future on the grid (`reference`, `objects`).
         """
         step_ns = scene_step_ns(_planning_scene(item))
         steps = (
             None
-            if self.scenes_batch and not self.reference
+            if self.scenes_batch and not (self.reference or self.objects)
             else self.case_steps(item.span_s, step_ns)
         )
         return (step_ns, steps, item.span_s is None)
@@ -383,11 +388,9 @@ class BehaviorEvaluator(Evaluator):
                 [evidences[row] for row in used], [used.index(row) for row in rows]
             )
         if self.objects:
-            # Raw recorded objects retain their measurement clocks. Interpolate the
-            # prediction to those clocks; never relabel stale objects as current.
-            poses = self._at_object_times(
-                poses, data["object_times_s"][0].to(device), step_seconds(data)
-            )
+            # Raw recorded objects retain their measurement clocks, each Scene its own. Interpolate
+            # the predictions to those clocks; never relabel stale objects as current.
+            poses = poses_at_times(poses, step_seconds(data), data["object_times_s"])
         spans = (
             None
             if span_s is None
@@ -460,15 +463,6 @@ class BehaviorEvaluator(Evaluator):
             self.parameters,
             **{key: value.to(device) for key, value in extra.items()},
         )
-
-    @staticmethod
-    def _at_object_times(poses: torch.Tensor, times: torch.Tensor, step_s: float) -> torch.Tensor:
-        """The predicted poses `(N, T, 3)`, one every `step_s` after the ego origin, at the object clocks `times` `(K,)`.
-
-        `times` are in seconds. The result is `(N, K, 3)`, all predictions at once; a prediction is
-        held at its ends (`poses_at_times`).
-        """
-        return poses_at_times(poses, step_s, times)
 
     def _result(self, scores: dict, details: dict, row: int) -> EvaluatorResult:
         """The `EvaluatorResult` of one `row` of a kernel evaluation's scores and details.
