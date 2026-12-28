@@ -543,25 +543,26 @@ class SessionDriver(ModelDriver):
             for result, scene, session in zip(results, scenes, sessions, strict=True):
                 self.on_tick(session, result, scene)
                 session.tick += 1
-            return results
         except BaseException as error:
             batch_error = error
-            raise
+        # Cleanup is part of batch success: attempt every temporary session. Outside the handler:
+        # inside it, a cleanup error holds the batch error, and as its cause is held by it.
+        cleanup_error = None
+        try:
+            for session in throwaway:
+                try:
+                    self.on_session_end(session)
+                except Exception as error:
+                    if cleanup_error is None:
+                        cleanup_error = error
+            if batch_error is not None and cleanup_error is not None:
+                raise batch_error from cleanup_error
+            if batch_error is not None:
+                raise batch_error
+            if cleanup_error is not None:
+                raise cleanup_error
+            return results
         finally:
-            # Cleanup is part of batch success: attempt every temporary session.
-            cleanup_error = None
-            try:
-                for session in throwaway:
-                    try:
-                        self.on_session_end(session)
-                    except Exception as error:
-                        if cleanup_error is None:
-                            cleanup_error = error
-                if cleanup_error is not None:
-                    if batch_error is not None:
-                        raise batch_error from cleanup_error
-                    raise cleanup_error
-            finally:
-                # An error's traceback holds this frame. If the frame held the error too, the
-                # failed batch would stay in memory until the garbage collector runs.
-                batch_error = cleanup_error = None
+            # An error's traceback holds this frame. If the frame held the error too, the
+            # failed batch would stay in memory until the garbage collector runs.
+            batch_error = cleanup_error = None

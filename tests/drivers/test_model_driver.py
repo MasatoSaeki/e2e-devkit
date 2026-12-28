@@ -259,7 +259,15 @@ def test_failed_batch_with_failed_cleanup_raises_the_batch_error():
     assert isinstance(caught.value.__cause__, RuntimeError)
 
 
-@pytest.mark.parametrize("kind", [ModelDriver, SessionDriver])
+class WrapsItsCleanupError(SessionDriver):
+    def on_session_end(self, session):
+        try:
+            raise OSError("connection lost")
+        except OSError as error:
+            raise RuntimeError("cleanup failed") from error
+
+
+@pytest.mark.parametrize("kind", [ModelDriver, SessionDriver, WrapsItsCleanupError])
 def test_a_failed_batch_is_freed_with_its_error(kind):
     """A retry with fewer Scenes needs the memory; the garbage collector would come too late."""
     freed = []
