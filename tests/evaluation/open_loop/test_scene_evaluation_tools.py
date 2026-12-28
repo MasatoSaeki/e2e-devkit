@@ -2143,6 +2143,51 @@ def test_merge_uses_case_counts_and_restores_source_order(tmp_path):
     assert [row["case_id"] for row in rows] == ["0", "1", "2"]
 
 
+def test_a_merge_holds_the_diagnostics_of_few_cases(tmp_path):
+    """Its memory stays well below the size of the case records, which are mostly diagnostics."""
+    import tracemalloc
+
+    from e2e_devkit.evaluation.open_loop import job
+    from e2e_devkit.evaluation.open_loop.config import SceneOpenLoopConfig
+
+    config = SceneOpenLoopConfig(
+        source={}, driver={}, output=str(tmp_path), evaluators={"departure": {"type": "departure"}}
+    )
+    folder = tmp_path / "rank-0"
+    writer = ResultWriter(folder)
+    writer.reset()
+    value = EvaluatorResult(
+        metrics={"success_rate_percent": 100.0},
+        passed=True,
+        diagnostics={"path": np.arange(5_000) + 0.5},
+    )
+    cases = [str(index) for index in range(100)]
+    for index, case_id in enumerate(cases):
+        result = EvaluationResult(case_id=case_id, evaluators={"departure": value})
+        writer.write_result(result, {"source_index": index})
+    writer.finish()
+    write_rank_record(
+        folder / "summary.json",
+        RankInfo(),
+        job.config_fingerprint(config),
+        input={"identity": "one-list", "size": len(cases)},
+        case_ids=cases,
+        expected=len(cases),
+        scoring_identity={"fingerprint": "one-scoring"},
+    )
+    tracemalloc.start()
+    report = job.merge(config)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert report["groups"]["all"]["departure"]["success_rate_percent"]["count"] == len(cases)
+    rank, merged = (
+        [json.loads(row) for row in (root / "details/departure/details.jsonl").open()]
+        for root in (folder, tmp_path)
+    )
+    assert rank == merged and [row["case_id"] for row in merged] == cases
+    assert peak < (folder / "cases.jsonl").stat().st_size / 2
+
+
 def test_failed_anchors_with_same_case_tag_keep_distinct_error_records(tmp_path, monkeypatch):
     from e2e_devkit.evaluation.open_loop import job
     from e2e_devkit.evaluation.open_loop.config import SceneOpenLoopConfig
