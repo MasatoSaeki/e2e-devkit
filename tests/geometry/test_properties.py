@@ -68,7 +68,7 @@ def test_box_contact_agrees_with_clearance_and_survives_a_common_rigid_motion():
     assert torch.equal(moved_hit, hit)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.gpu
 def test_cuda_and_cpu_agree():
     generator = torch.Generator().manual_seed(4)
     first, second = random_poses(1000, generator, 12.0), random_poses(1000, generator, 12.0)
