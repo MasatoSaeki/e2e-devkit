@@ -1104,6 +1104,20 @@ def test_current_route_ignores_a_point_only_lane_nearer_than_a_drivable_lane():
     assert not route_chain(lanes[:, :1]).found.any()
 
 
+def test_route_chain_leaves_out_nonfinite_points():
+    """The lane goes on without them; a lane of one finite point has no segment."""
+    from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
+
+    nan = float("nan")
+    lanes = torch.tensor(
+        [[[[-5.0, 0.0], [nan, 0.0], [5.0, 0.0]], [[nan, 1.0], [6.0, 0.0], [nan, 0.0]]]]
+    )
+    chain = route_chain(lanes)
+    assert chain.starts[0].tolist() == [[-5.0, 0.0]] and chain.ends[0].tolist() == [[5.0, 0.0]]
+    assert chain.found.tolist() == [True]
+    assert not route_chain(lanes[:, 1:]).found.any()
+
+
 def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap():
     from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
 
