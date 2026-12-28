@@ -199,9 +199,9 @@ class OpenLoopDataList(T4DataList[OpenLoopCase]):
     def snapshot(self) -> str:
         """The content of this list: the list as loaded and each dataset's snapshot.
 
-        A dataset's snapshot is its index bytes and one stat per Scene file a case selects. It
-        catches a stored window replaced under an unchanged list and index, as ``validate=False``
-        lets it.
+        A dataset's snapshot is its index bytes and the size of each Scene file a case selects. A
+        stored window replaced under an unchanged list and index changes it only when the sizes
+        differ. Reading checks the window's digest, except with ``validate=False``.
         """
         return fingerprint(
             {
