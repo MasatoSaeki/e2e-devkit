@@ -57,7 +57,8 @@ def build_policy():
 
 
 def run_cli(path, *arguments):
-    assert main(["evaluate-scene-open-loop", str(path), *arguments]) == 0
+    """Run the command over `RankSource`, three of whose cases fail."""
+    assert main(["evaluate-scene-open-loop", str(path), *arguments]) == 1
 
 
 def test_recorded_rank_cannot_be_replaced_by_a_new_report(tmp_path):
@@ -90,7 +91,7 @@ def test_recorded_rank_cannot_be_replaced_by_a_new_report(tmp_path):
 
 @pytest.mark.parametrize("sensor,history", [("cameras", 3), ("lidar", 7)])
 def test_inference_reload_unequal_merge_and_reports_keep_case_evidence(
-    tmp_path, capsys, sensor, history
+    tmp_path, caplog, capsys, sensor, history
 ):
     module = "tests.evaluation.open_loop.test_rank_lifecycle"
     output = tmp_path / "run"
@@ -112,12 +113,19 @@ def test_inference_reload_unequal_merge_and_reports_keep_case_evidence(
     path = tmp_path / "evaluation.yaml"
     path.write_text(yaml.safe_dump(config))
     run_cli(path, "--output-dir", str(output))  # a lone process merges its own rank
+    assert "3 of 7 cases failed" in caplog.text
+    assert "missing_future: 0 scored, 1 errors, 0 unavailable" in caplog.text
     baseline = json.loads((output / "report.json").read_text())
     assert json.loads(capsys.readouterr().out) == baseline and "case_ids" not in baseline
     run_cli(path, "--output-dir", str(output), "--action", "merge")
     assert json.loads((output / "report.json").read_text()) == baseline
     assert baseline["expected"] == baseline["completed"] == 7
     assert baseline["errors"] == 3
+    # The failed evaluator has no aggregate; the counts still name it.
+    assert baseline["evaluator_counts"] == {
+        "error": {"scored": 5, "errors": 0, "unavailable": 2},
+        "missing_future": {"scored": 0, "errors": 1, "unavailable": 0},
+    }
     assert baseline["group_counts"]["cohort:all"] == baseline["group_counts"]["all"]
     stats = baseline["groups"]["all"]["error"]["ade_m"]
     assert stats["count"] == 5
