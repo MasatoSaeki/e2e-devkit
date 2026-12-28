@@ -21,6 +21,8 @@ class ObjectAvoidanceEvaluator(BehaviorEvaluator):
     defaults: dict[str, float] = {"timestamp_tolerance_s": 0.2}
     objects = True
     shape = True
+    torch_kernel = True
+    scenes_batch = True
 
     def _result(self, scores: dict, details: dict, row: int) -> EvaluatorResult:
         """The result of one `row`, without a verdict when no neighbour was observed."""
