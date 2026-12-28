@@ -206,8 +206,8 @@ What users of the devkit will notice in each release, newest first.
   refusals are `DevkitError`, a `ValueError`: a missing data list or config no longer raises
   `FileNotFoundError`, and an unknown evaluator option no longer raises `TypeError`.
 - `evaluate-closed-loop` checks the values of `executor.params` for `placed` and `pure_pursuit` before
-  it builds the driver. A wrong one used to fail every route. A negative time or speed, which had no
-  effect, and a `half_window` below 1 are refused too.
+  it builds the driver. A wrong one used to fail every route. Some that used to run are refused too:
+  a negative time or speed, `true`, `.nan`, `.inf`, and a `half_window` below 1.
 - The closed loop and the ego shift read road borders at their recorded height. They read them at
   height 0, which moved the borders sideways when a map is registered to its Scene with roll or
   pitch. Results change only for such Scenes, and they now need a map with observed elevation.
