@@ -1065,17 +1065,14 @@ def test_native_route_keeps_origin_vertex_and_stop_line_endpoint():
 
     # Dropping (0, 0) would replace this corner by a diagonal shortcut.
     lanes = torch.tensor([[[[-1.0, 0.0], [0.0, 0.0], [0.0, 2.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.count.tolist() == [2]
     assert chain.ends[0, 0].tolist() == [0.0, 0.0]
     # A real stop-line endpoint at the origin is not tensor padding either.
-    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]), zero_is_padding=False)
+    route = route_chain(torch.tensor([[[[-1.0, 0.0], [1.0, 0.0]]]]))
     stops = torch.tensor([[[[0.0, 0.0], [0.0, 1.0]]]])
     ego_s = torch.zeros(1, dtype=torch.float64)
-    assert stop_line_positions(stops, route, ego_s, zero_is_padding=False).tolist() == [1.0]
-    assert (
-        stop_line_positions(stops, route, ego_s).isnan().all()
-    )  # the default treats a zero point as padding
+    assert stop_line_positions(stops, route, ego_s).tolist() == [1.0]
 
 
 def test_a_stop_line_through_a_joint_of_the_route_is_found():
@@ -1089,10 +1086,10 @@ def test_a_stop_line_through_a_joint_of_the_route_is_found():
     lanes = torch.tensor(
         [[[[0.0, 0.0], [joint, 0.0]], [[joint + 1e-12, 0.0], [20.0, 0.0]]]], dtype=torch.float64
     )
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     stops = torch.tensor([[[[joint + 5e-13, -2.0], [joint + 5e-13, 2.0]]]], dtype=torch.float64)
     ego_s = torch.zeros(1, dtype=torch.float64)
-    (found,) = stop_line_positions(stops, chain, ego_s, zero_is_padding=False).tolist()
+    (found,) = stop_line_positions(stops, chain, ego_s).tolist()
     assert found == pytest.approx(joint)
 
 
@@ -1100,10 +1097,10 @@ def test_current_route_ignores_a_point_only_lane_nearer_than_a_drivable_lane():
     from e2e_devkit.evaluation.evaluators.behavior.stop_overshoot_rules import route_chain
 
     lanes = torch.tensor([[[[0.0, 0.0], [0.0, 0.0]], [[20.0, 0.0], [40.0, 0.0]]]])
-    chain = route_chain(lanes, zero_is_padding=False)
+    chain = route_chain(lanes)
     assert chain.starts[0].tolist() == [[20.0, 0.0]]
     assert chain.ends[0].tolist() == [[40.0, 0.0]]
-    assert not route_chain(lanes[:, :1], zero_is_padding=False).found.any()
+    assert not route_chain(lanes[:, :1]).found.any()
 
 
 def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap():
@@ -1119,7 +1116,7 @@ def test_route_chain_reverses_a_lane_ending_at_the_chain_end_and_stops_at_a_gap(
             [[50.0, 0.0], [60.0, 0.0]],
         ]
     )
-    chain = route_chain(lanes[None], zero_is_padding=False)
+    chain = route_chain(lanes[None])
     assert chain.starts[0, :, 0].tolist() == [-5.0, 6.0, 15.0]
     assert chain.ends[0, :, 0].tolist() == [5.0, 15.0, 25.0]
     assert chain.cumulative[0].tolist() == [0.0, 10.0, 19.0]
