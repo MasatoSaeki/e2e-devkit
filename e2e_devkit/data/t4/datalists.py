@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -29,6 +30,8 @@ from typing import (
     Tuple,
     TypeVar,
 )
+
+import numpy as np
 
 from e2e_devkit.common.artifact_io import (
     file_sha256,
@@ -542,6 +545,8 @@ class AnchorDataList(T4DataList[Row]):
         :param tool: what is doing the writing, recorded in the provenance block.
         :param extra_manifest: additional manifest entries to record.
         :return: the written path.
+        :raises ValueError: for rows that `load` would refuse: none, a repeated row or a centre
+            outside its Scene.
         """
         path = list_destination(path, self.dataset.path)
         manifest = {k: v for k, v in self.manifest.items() if k not in ("dataset_index", "sha256")}
@@ -564,6 +569,9 @@ class AnchorDataList(T4DataList[Row]):
                 "n_rows": len(self.rows),
             }
         )
+        # What `load` refuses is not written.
+        _validate_data_list_rows(path, manifest, self.rows)
+        _require_centres_in_scenes(path, scenes, runs, self.dataset)
         manifest.pop("root", None)
         manifest["dataset_index"] = os.path.relpath(self.dataset.path, path.parent)
         manifest["sha256"] = self.dataset.digest
@@ -637,6 +645,23 @@ def _validate_data_list_rows(
         )
 
 
+def _require_centres_in_scenes(
+    path: Path | str, scenes: Sequence[str], runs: Sequence[Sequence[int]], dataset: RangeIndex
+) -> None:
+    """Refuse runs with a centre that is not a row of its stored Scene."""
+    scene, start, stop, step = np.asarray(runs, dtype=np.int64).T
+    rows = np.asarray([dataset[name]["rows"] for name in scenes], dtype=np.int64)
+    last = start + (stop - 1 - start) // step * step
+    outside = np.flatnonzero((start < 0) | (last >= rows[scene]))
+    if outside.size:
+        run = outside[0]
+        name = scenes[scene[run]]
+        centre = start[run] if start[run] < 0 else last[run]
+        raise ValueError(
+            f"{path}: {name}: centre {centre} is outside the stored Scene's {rows[scene[run]]} rows"
+        )
+
+
 def load_data_list(path: str | Path) -> AnchorDataList | RangeDataList:
     """Resolve a compact recording list or a list of indexed Scene spans."""
     path = Path(path).resolve()
@@ -668,6 +693,7 @@ def data_list_from_spec(
     dataset = RangeIndex(index)
     if spec.get("sha256") != dataset.digest:
         raise ValueError("anchor dataset index changed")
+    _require_centres_in_scenes(path, rows.scene_dirs, rows.runs, dataset)
     result = AnchorDataList.from_dataset(dataset, rows, manifest=manifest)
     result.path = path
     return result
@@ -792,6 +818,10 @@ def _read_rows(spec: Mapping[str, Any], path: Path) -> Tuple[RowView, List[str]]
         if not is_safe_scene_path(scene):
             raise ValueError(f"{path}: scene path must be relative and stay below root: {scene!r}")
         scenes.append(scene)
+    if len(set(scenes)) != len(scenes):
+        # The rows of the two entries could repeat each other unseen: the check compares entries.
+        repeated = Counter(scenes).most_common(1)[0][0]
+        raise ValueError(f"{path}: the scene table names {repeated!r} more than once")
 
     raw_runs = spec.get("runs", [])
     if not isinstance(raw_runs, list):
