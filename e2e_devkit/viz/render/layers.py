@@ -1,6 +1,6 @@
 """The layers of a rendered frame, one visual element each, drawn in ascending `z`.
 
-They are the map, agents, ego, plan, recorded ego, goal, distance lines, notes and header.
+They are the map, agents, ego, plan, recorded ego, goal, notes and header.
 """
 
 from __future__ import annotations
@@ -517,27 +517,6 @@ class GoalLayer:
 
 
 @dataclass(frozen=True)
-class DistanceLineLayer:
-    """The labelled point pairs of the measured distances, dashed with the value beside the line."""
-
-    z: int = 70
-
-    def draw(self, payload: FramePayload, canvas: PilCanvas) -> None:
-        """Draw every distance line with its label."""
-        for label, (start, end) in payload.distance_lines.items():
-            color = style.NEIGHBOR_LINE if label.startswith("agent") else style.DISTANCE_LINE
-            pair = torch.stack((start, end))
-            canvas.polylines([pair], Pen(color, 1.5, alpha=0.8, dash="dash"))
-            canvas.markers(pair, Marker(2.5, color, edge="#ffffff"))
-            along = pair[1] - pair[0]
-            normal = torch.stack((-along[1], along[0]))
-            normal = normal / max(float(torch.hypot(normal[0], normal[1])), 1e-6)
-            canvas.text(
-                (pair.mean(dim=0) + 1.2 * normal)[None], [label], Font(8, color, boxed=color)
-            )
-
-
-@dataclass(frozen=True)
 class NotesLayer:
     """The payload's notes, boxed at the top left of the plot."""
 
@@ -579,7 +558,6 @@ SIM_LAYERS: tuple[Layer, ...] = (
     EgoBoxLayer(),
     RecordedEgoLayer(),
     GoalLayer(),
-    DistanceLineLayer(),
     NotesLayer(),
     HeaderLayer(),
 )
@@ -591,8 +569,7 @@ def render_image(
     options: RenderOptions | None = None,
 ) -> Image.Image:
     """Draw the layers of `payload` in ascending `z` as a page image."""
-    resolved = options or RenderOptions(view_half_m=payload.view_half_m)
-    canvas = PilCanvas(payload, resolved)
+    canvas = PilCanvas(payload, options or RenderOptions())
     for layer in sorted(layers, key=lambda layer: layer.z):
         layer.draw(payload, canvas)
     canvas.finish()
