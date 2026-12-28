@@ -127,6 +127,9 @@ What users of the devkit will notice in each release, newest first.
   `clean` and count as offence-free in the pseudo MpD.
 - `t4e2e visualize --rollout` fills its whole view with the map and the vehicles when the simulated ego
   is far from the recorded one. The far side of the view used to be empty.
+- `viz.render` no longer has `DistanceLineLayer`, `FramePayload.distance_lines`, `EgoReadout.accel`,
+  `style.DISTANCE_LINE` and `RenderOptions.axes`, which nothing in the devkit used. Unless you set it,
+  the half width of `RenderOptions` is now the payload's.
 - `AnchorDataList.write` refuses a list with no rows or a repeated row, instead of writing a file that
   cannot be loaded. Writing and loading an anchor list now also refuse a centre outside its
   recording, which used to load and then fail when the row was read. Loading refuses a scene table
@@ -186,7 +189,8 @@ What users of the devkit will notice in each release, newest first.
   the two middle values, not the lower one: a road user near `standing_mps` or
   `oncoming_heading_deg` can change its role.
 - `lane_change` takes the half width of a lane as the median of its points, not the lower of the two
-  middle values. It grows by up to a few centimetres where the width of the lane varies.
+  middle values. It grows by up to a few centimetres where the width of the lane varies, so a lane
+  change that ends right at the limit can get another verdict.
 - `proposal_score` with `version: v2` projects time to collision only from the poses whose projection
   ends within the horizon, as NAVSIM v2 does. A plan can no longer fail for a road user it would reach
   after the horizon. It can also lose the exemption of the human penalty filter, when the recorded
@@ -201,6 +205,9 @@ What users of the devkit will notice in each release, newest first.
   traceback. An error inside your own driver or in the devkit still shows one. In Python, these
   refusals are `DevkitError`, a `ValueError`: a missing data list or config no longer raises
   `FileNotFoundError`, and an unknown evaluator option no longer raises `TypeError`.
+- `evaluate-closed-loop` checks the values of `executor.params` for `placed` and `pure_pursuit` before
+  it builds the driver. A wrong one used to fail every route. A negative time or speed, which had no
+  effect, and a `half_window` below 1 are refused too.
 - The closed loop and the ego shift read road borders at their recorded height. They read them at
   height 0, which moved the borders sideways when a map is registered to its Scene with roll or
   pitch. Results change only for such Scenes, and they now need a map with observed elevation.
@@ -233,8 +240,9 @@ What users of the devkit will notice in each release, newest first.
   in most metrics.
 - `--timing` counts the time of a stage that fails, such as a batch that is then split to find the
   bad row, instead of leaving it out.
-- `t4e2e database catalog build`, `refresh` and `datalist` start no more worker processes than there
-  are scenes, and none for a single scene, which used to take a few seconds longer in one.
+- `t4e2e database catalog build` and `refresh` start no more worker processes than there are scenes,
+  and `t4e2e datalist` one for every four. A single scene, or a list of up to four, no longer waits a
+  few seconds for a worker to start.
 - A recording ID, a dataset index's Scene path and manifest path, and a path given to the Scene
   writer are refused when they contain `..` behind a backslash or start with a backslash, as a data
   list's scene paths already were. `is_safe_scene_path` is removed from
