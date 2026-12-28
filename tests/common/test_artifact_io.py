@@ -224,7 +224,9 @@ class TestJsonValue:
             json_value(float("nan"), what="submission metadata", require_finite=True)
 
     def test_the_refusal_reaches_into_containers(self):
-        with pytest.raises(ValueError, match="must not contain non-finite"):
+        with pytest.raises(
+            ValueError, match="submission metadata.scores must not contain non-finite"
+        ):
             json_value(
                 {"scores": [1.0, float("nan")]}, what="submission metadata", require_finite=True
             )

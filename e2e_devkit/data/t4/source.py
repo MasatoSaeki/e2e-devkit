@@ -204,7 +204,13 @@ class SceneSource:
                 "future",
                 minimum=0,
             )
+            if not isinstance(sensors, SensorRequest):
+                raise ValueError(f"sensors must be a SensorRequest, not {sensors!r}")
             self.sensors = sensors
+            if not isinstance(scene_tags, Sequence) or not all(
+                isinstance(tags, TagSet) for tags in scene_tags
+            ):
+                raise ValueError(f"scene_tags must be a sequence of TagSets, not {scene_tags!r}")
             self._tag_index = TagIndex(scene_tags)
             self.scene_cache_size = require_int(scene_cache_size, "scene_cache_size", minimum=1)
         self._recordings = frozenset(() if data_list is None else data_list.scene_dirs)

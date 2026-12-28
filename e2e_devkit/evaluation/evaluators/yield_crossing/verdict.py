@@ -81,9 +81,9 @@ class YieldLines:
     pet_s: road user first, the PET line per type, seconds; a type left out is
     not judged on PET (``Unjudged.NO_LINE``). Keys are ``TrackedObjectType`` or
     their names; it is stored as a plain dict, to be read only (changing it skips
-    the validation and changes the hash). entry_gap_s: ego first, the entry-gap line for every
-    type, seconds; the default is provisional. standstill_mps: ego first while slower than this when it leaves the deciding
-    cell gives no verdict.
+    the validation). entry_gap_s: ego first, the entry-gap line for every type, seconds;
+    the default is provisional. standstill_mps: ego first while slower than this when it
+    leaves the deciding cell gives no verdict.
     """
 
     # A plain dict, which the generated hash cannot take.
