@@ -29,7 +29,7 @@ from typing import IO, Any, Dict, Iterable, Iterator, List, Mapping, Optional, S
 import numpy as np
 import yaml
 
-from e2e_devkit.common.errors import DevkitError
+from e2e_devkit.common.errors import DevkitError, refusing
 
 
 def stamp(format: str, version: int) -> dict[str, Any]:
@@ -273,20 +273,23 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def read_config(path: str | Path) -> dict[str, Any]:
     """The object in the JSON (`.json`) or YAML (anything else) file `path`, read as UTF-8.
 
-    :raises DevkitError: when a mapping in the file gives a key twice.
-    :raises ValueError: when the file does not hold an object; read and parse errors propagate.
+    :raises DevkitError: when the file cannot be read or parsed, gives a key twice, or does not hold an
+        object.
     """
-    text = Path(path).read_text(encoding="utf-8")
-    try:
-        value = (
-            json.loads(text, object_pairs_hook=_unique_object)
-            if Path(path).suffix == ".json"
-            else yaml.load(text, Loader=_ConfigLoader)
-        )
-    except DevkitError as error:
-        raise DevkitError(f"{path}: {error}") from error
-    if not isinstance(value, dict):
-        raise ValueError(f"{path} must hold an object")
+    with refusing(path):
+        text = Path(path).read_text(encoding="utf-8")
+        try:
+            value = (
+                json.loads(text, object_pairs_hook=_unique_object)
+                if Path(path).suffix == ".json"
+                else yaml.load(text, Loader=_ConfigLoader)
+            )
+        except DevkitError as error:
+            raise DevkitError(f"{path}: {error}") from error
+        except yaml.YAMLError as error:
+            raise ValueError(str(error)) from error
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} must hold an object")
     return value
 
 

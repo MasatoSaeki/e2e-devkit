@@ -1,6 +1,6 @@
 """Whether a plan stays inside a speed-scaled tolerance region around the recorded future."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 import torch
@@ -83,22 +83,30 @@ class TrajectoryHitEvaluator(Evaluator):
         low_speed_scale: float = 0.5,
         interval_s: float = NOMINAL_INTERVAL_S,
     ) -> None:
-        horizons = tuple(float(h) for h in horizons_seconds)
-        tolerances = tuple(float(t) for t in lateral_tolerances_m)
+        if not isinstance(horizons_seconds, Iterable):
+            raise ValueError("horizons_seconds must be a list")
+        if not isinstance(lateral_tolerances_m, Iterable):
+            raise ValueError("lateral_tolerances_m must be a list")
+        horizons = tuple(require_float(h, "horizon") for h in horizons_seconds)
+        tolerances = tuple(
+            require_float(t, "lateral tolerance", minimum=0.0, inclusive=False)
+            for t in lateral_tolerances_m
+        )
         if not horizons or len(horizons) != len(tolerances):
             raise ValueError("each horizon needs one lateral tolerance")
         if any(b <= a for a, b in zip(horizons, horizons[1:], strict=False)) or horizons[0] <= 0:
             raise ValueError("horizons must be positive and increase")
-        for tolerance in tolerances:
-            require_float(tolerance, "lateral tolerance", minimum=0.0, inclusive=False)
         require_float(longitudinal_ratio, "longitudinal_ratio", minimum=0.0, inclusive=False)
-        if not 0 <= low_speed_mps < high_speed_mps or not 0 < low_speed_scale <= 1:
+        low = require_float(low_speed_mps, "low_speed_mps")
+        high = require_float(high_speed_mps, "high_speed_mps")
+        scale = require_float(low_speed_scale, "low_speed_scale")
+        if not 0 <= low < high or not 0 < scale <= 1:
             raise ValueError("speed scaling needs 0 <= low < high speed and a scale in (0, 1]")
-        self.interval_ns = interval_to_ns(interval_s)
+        self.interval_ns = interval_to_ns(require_float(interval_s, "interval_s"))
         steps = [grid_steps(s_to_ns(h), self.interval_ns, "horizon") for h in horizons]
         self.horizons, self.tolerances, self.steps = horizons, tolerances, steps
         self.longitudinal_ratio = float(longitudinal_ratio)
-        self.speed_scaling = (float(low_speed_mps), float(high_speed_mps), float(low_speed_scale))
+        self.speed_scaling = (low, high, scale)
         self.count = steps[-1]
 
     @property
