@@ -236,7 +236,6 @@ def build(
     tag_dirs = [Path(t).resolve() for t in tags]
     tag_sets = [tag_set for directory in tag_dirs for tag_set in read_tag_sets(directory)]
     scene_dirs = enumerate_scenes(root, globs, exclude=exclude)
-    workers = min(workers, len(scene_dirs))  # one scene is scanned here, without a pool
     logger.info("scanning %d scenes with %d worker(s)", len(scene_dirs), workers)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -255,7 +254,13 @@ def build(
         tagged: list[dict] = []
         calibrations = _Calibrations()
         for scene_id, scanned in enumerate(
-            _scan_all(scene_dirs, root, workers=workers, with_sync=with_sync, boxes=boxes)
+            _scan_all(
+                scene_dirs,
+                root,
+                workers=min(workers, len(scene_dirs)),  # one scene is scanned here, without a pool
+                with_sync=with_sync,
+                boxes=boxes,
+            )
         ):
             scanned["scene_id"] = scene_id
             if not scanned.get("readable"):
