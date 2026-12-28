@@ -1899,6 +1899,8 @@ def test_background_drawing_overlaps_next_inference_and_records_failure(tmp_path
     assert rendered == ["0", "1"]
     assert result["completed"] == 2 and result["errors"] == 0
     assert result["passed"] == 2 and result["unjudged"] == 0
+    lines = (tmp_path / "rank-0/cases.jsonl").read_text().splitlines()
+    assert sorted(json.loads(line)["case_id"] for line in lines) == ["0", "1"]  # written once
     record = case_records(tmp_path / "rank-0")["0"]
     assert "drawing failed" in record["logs"]["visualization_error"]
     assert "visualization_path" not in record["logs"]

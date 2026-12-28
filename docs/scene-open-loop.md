@@ -275,8 +275,8 @@ without a stored plan. A closed-loop route id is the same string.
 
 `cases.jsonl` holds one compact JSON object per line, the `t4.open-loop.result` records keyed by
 `case_id`. A run appends each batch's lines in one write and `fsync`s it, after the batch is saved
-and before the rank summary. Within one file the last line of a case wins: a case record re-saved
-after drawing replaces the earlier line.
+and before the rank summary. Each case has one line. That of a drawn case is written when its
+drawing has finished, so a run that stops while drawing lacks the lines of up to one batch of cases.
 Each rank's `summary.json` and the merged `report.json` carry a
 `scoring_identity`: every evaluator's type and resolved settings (defaults
 written out, without the device it ran on) and the devkit's commit, version and

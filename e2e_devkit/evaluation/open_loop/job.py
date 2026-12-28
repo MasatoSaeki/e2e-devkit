@@ -261,13 +261,13 @@ def run(config: SceneOpenLoopConfig) -> dict[str, Any]:
         drawers: ProcessPoolExecutor,
         output: PlanningOutput | None = None,
     ) -> None:
-        # Keep scored results durable even if the process stops during drawing.
-        writer.write_result(result, info)
         records.append((result, info))
         if output is None or not should_draw(result):
+            writer.write_result(result, info)
             release_diagnostics(evaluators, result)
             return
-        # One drawing batch at most. Waiting here bounds retained results.
+        # `finish_drawing` writes a drawn case, with its picture's path or its drawing error.
+        # One drawing batch at most. Waiting here bounds retained and unwritten results.
         if len(drawing) >= config.batch_size:
             finish_drawing()
         path = writer.visualization_path(info)
