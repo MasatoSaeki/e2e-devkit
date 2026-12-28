@@ -226,6 +226,18 @@ def test_an_error_inside_the_users_factory_keeps_its_traceback(tmp_path, monkeyp
         factory({"factory": "my_model:__name__"})
 
 
+def test_a_decorated_factory_takes_the_arguments_of_its_wrapper(tmp_path, monkeypatch) -> None:
+    (tmp_path / "my_decorated.py").write_text(
+        "import functools\n\ndef sized(function):\n    @functools.wraps(function)\n"
+        "    def wrapper(size):\n        return function() * size\n    return wrapper\n\n"
+        "@sized\ndef build():\n    return 'x'\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    assert factory({"factory": "my_decorated:build", "kwargs": {"size": 3}}) == "xxx"
+    with pytest.raises(DevkitError, match="size"):
+        factory({"factory": "my_decorated:build"})
+
+
 def test_only_what_reads_the_input_is_refused() -> None:
     class List:
         def __str__(self) -> str:

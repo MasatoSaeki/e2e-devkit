@@ -227,6 +227,24 @@ def test_the_recorded_drive_is_scored_only_beside_a_plan_that_loses_a_component(
     assert ttc == [1.0, 1.0, 0.0, 1.0]
 
 
+def test_a_lost_history_comfort_is_forgiven_only_by_the_plan_s_own_recorded_drive():
+    """The first plan has full marks. The others stop and launch hard, as the recorded drive of only the second does."""
+    scene = _scene_ending_behind_a_car()
+    scene.annotations.values.boxes.positions[:, 0] += 500.0
+
+    def drive(first_mps, then_mps):
+        poses = np.zeros((PDM_HORIZON_FRAMES, 3))
+        poses[:, 0] = np.cumsum(np.r_[np.full(10, first_mps), np.full(30, then_mps)]) * 0.1
+        return plan_of(poses)
+
+    steady, hard = drive(5.0, 5.0), drive(0.0, 12.0)
+    scorer = T4NavSimScorer(T4NavSimScorerConfig(version="v2", device="cpu"))
+    results = scorer.score_batch(
+        [steady, hard, hard], [scene] * 3, human_plans=[steady, hard, steady]
+    )
+    assert [result.values["history_comfort"] for result in results] == [1.0, 1.0, 0.0]
+
+
 @pytest.mark.data
 class TestVersionsOnARealWindow:
     """Both versions, end to end, on a scene off the disk.

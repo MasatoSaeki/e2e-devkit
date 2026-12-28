@@ -228,16 +228,17 @@ class TestRenderedViews:
         from tests.fixtures.maps import scene_with_native_map
 
         payload = scene_payload(scene_with_native_map(), None, view_half_m=40.0)
-        plain, finer, *same = (
+        plain, finer, closer, *same = (
             np.asarray(render_image(payload, options=options))
             for options in (
                 None,
                 RenderOptions(grid_m=10.0),
+                RenderOptions(view_half_m=25.0),
                 RenderOptions(grid_m=20.0),
                 RenderOptions(view_half_m=40.0),
             )
         )
-        assert (finer != plain).any()
+        assert (finer != plain).any() and (closer != plain).any()
         assert all((image == plain).all() for image in same)
 
     def test_the_camera_panel_projects_the_plan_and_the_boxes_onto_the_image(self):
