@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     LocalDistributedLauncher,
     RankInfo,
@@ -32,8 +33,14 @@ def test_rank_info_comes_from_the_launcher_environment():
     assert info == RankInfo(3, 4, 1, True) and not info.alone
     assert RankInfo(0, 1, 0, True).directory(Path("out")) == Path("out/rank-0")
     assert RankInfo().directory(Path("out")) == Path("out")
-    with pytest.raises(ValueError):
-        RankInfo.from_environment({"RANK": "4", "WORLD_SIZE": "4"})
+    for environ, message in (
+        ({"RANK": "4", "WORLD_SIZE": "4"}, "environment: rank must be in"),
+        ({"RANK": "0", "WORLD_SIZE": "x"}, "environment: invalid literal"),
+        ({"WORLD_SIZE": "1"}, "WORLD_SIZE is set but RANK is not"),
+        ({"RANK": "2"}, "RANK is set but WORLD_SIZE is not"),
+    ):
+        with pytest.raises(DevkitError, match=message):
+            RankInfo.from_environment(environ)
 
 
 @pytest.mark.parametrize("total", [0, 1, 7, 10, 48])
