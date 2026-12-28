@@ -12,7 +12,7 @@ from e2e_devkit.maps.signals import interpret_lane_signal
 from tests.fixtures.maps import lights, road
 
 
-def _one_by_one(q, a, b, lights_of, height, level, signals):
+def _one_by_one(q, a, b, lights_of, height, level):
     """The verdict of the segment `a` to `b`, queried alone through a `LineString` (the reading before the batch)."""
     if not np.isfinite([a, b]).all():
         raise ValueError("traffic-light evaluation requires finite front positions")
@@ -36,9 +36,7 @@ def _one_by_one(q, a, b, lights_of, height, level, signals):
             continue
         if np.dot(b - a, direction) <= 0 or not _forward_crossing(a, b, line, direction):
             continue
-        if lane.id not in signals:
-            signals[lane.id] = interpret_lane_signal(lane, lights_of)
-        signal = signals[lane.id]
+        signal = interpret_lane_signal(lane, lights_of)
         state = signal.state if signal.status in _STEADY else None
         if state == SignalState.RED:
             return True
@@ -61,7 +59,6 @@ def test_a_batch_of_segments_is_read_as_each_alone():
     served = rng.integers(0, len(served_lights), count).tolist()
     level = q.stop_heights[0]
     heights = level + rng.choice([0.0, 1.0, 8.0, np.nan], count)
-    caches = {}
     got = q.red_light_crossings(
         a,
         b,
@@ -69,9 +66,7 @@ def test_a_batch_of_segments_is_read_as_each_alone():
         served_lights.__getitem__,
         heights=heights,
         level=(4.0, 0.05),
-        signal_caches=caches,
     )
-    alone_caches: dict = {}
     want = [
         _one_by_one(
             q,
@@ -80,11 +75,9 @@ def test_a_batch_of_segments_is_read_as_each_alone():
             served_lights[served[i]],
             None if np.isnan(heights[i]) else float(heights[i]),
             (4.0, 0.05),
-            alone_caches.setdefault(served[i], {}),
         )
         for i in range(count)
     ]
     assert got == want
     assert {True, False, None} <= set(got) and sum(g is True for g in got) > 10
-    assert caches == alone_caches
     assert q.red_light_crossings(a[:0], b[:0], [], lambda _: None) == []
