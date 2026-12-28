@@ -94,6 +94,27 @@ def test_torch_planner_loads_once_without_owning_adapter():
     assert not hasattr(model, "adapter")
 
 
+def test_a_torch_planner_takes_its_device_as_every_component_does(monkeypatch):
+    import torch
+
+    from e2e_devkit.drivers.contract import TorchPlanner
+
+    class TorchModel(TorchPlanner):
+        def load_model(self):
+            raise NotImplementedError
+
+        def run(self, model, batch):
+            raise NotImplementedError
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    assert TorchModel("auto").device == TorchModel().device == torch.device("cuda", 1)
+    assert TorchModel("cpu").device.type == "cpu"
+    with pytest.raises(ValueError, match="is not a torch device"):
+        TorchModel("gpu")
+
+
 def test_batched_open_loop_factory_returns_driver(tmp_path):
     from e2e_devkit.evaluation.open_loop.runner import (
         OpenLoopCase,
