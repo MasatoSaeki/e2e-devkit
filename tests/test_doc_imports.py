@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import ast
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from e2e_devkit.cli import COMMANDS, build_parser
@@ -39,11 +41,22 @@ def defined(module: str) -> set[str] | None:
     return names
 
 
+def test_the_docs_are_the_markdown_files_git_does_not_ignore(tmp_path, monkeypatch):
+    """A local build copies the package READMEs, whose relative links then point nowhere. A new page
+    is read before it is added."""
+    for name in ("README.md", "new.md", "build/lib/README.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    (tmp_path / ".gitignore").write_text("build/\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert sorted(docs()) == [tmp_path / "README.md", tmp_path / "new.md"]
+
+
 def test_the_docs_import_only_what_exists():
     missing = []
-    for doc in sorted(ROOT.rglob("*.md")):
-        if ".venv" in doc.parts:
-            continue
+    for doc in docs():
         for number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
             for match in IMPORT.finditer(line):
                 names = defined(match.group(1))
@@ -53,10 +66,11 @@ def test_the_docs_import_only_what_exists():
     assert not missing, "Docs import names that do not exist:\n" + "\n".join(missing)
 
 
-def docs():
-    return [
-        d for d in sorted(ROOT.rglob("*.md")) if ".venv" not in d.parts and ".git" not in d.parts
-    ]
+def docs() -> list[Path]:
+    """The Markdown files git tracks or would add, so that no local `build/` or environment is read."""
+    command = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.md"]
+    listed = subprocess.check_output(command, cwd=ROOT, text=True)
+    return [ROOT / path for path in listed.split("\0") if path]
 
 
 def test_the_docs_name_only_dotted_paths_that_exist():
