@@ -213,6 +213,8 @@ What users of the devkit will notice in each release, newest first.
   pitch. Results change only for such Scenes, and they now need a map with observed elevation.
 - A scene that `catalog build` fails to read leaves only its path and its error in the catalog. It
   used to keep what had been read before the error, such as its frames, in the other tables.
+- Publishing a catalog or an audit backup no longer clears the umask for a moment, in which a file
+  that another thread created could be writable by everyone. Publishing now needs Linux's `/proc`.
 - `stop_line` and `lane_change` refuse `stopping_deceleration_mps2: 0` and
   `minimum_lateral_shift_m: 0` when the evaluator is built, instead of failing every case.
 - `measure-latency` refuses a source without Scenes before it builds the driver. It failed with a
