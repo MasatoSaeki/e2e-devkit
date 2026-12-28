@@ -172,7 +172,7 @@ NAVSIM_EXTENDED_COMFORT = [
 ]
 
 
-def _drive_pair(accel, lateral, turn, shift):
+def _drive_pair(accel, lateral, turn, shift, turn_frequency=2.0):
     """Two drives of 4 s at 10 Hz, the second ``shift`` steps later with an extra wave in each signal."""
     times = np.arange(41 + shift) * 0.1
     states = np.zeros((41 + shift, reference.STATE_SIZE))
@@ -182,7 +182,7 @@ def _drive_pair(accel, lateral, turn, shift):
     previous, current = states[:41], states[shift:].copy()
     current[:, reference.STATE_ACC_X] += accel * np.cos(2.0 * times[:41])
     current[:, reference.STATE_ACC_Y] += lateral * np.sin(2.0 * times[:41])
-    current[:, reference.STATE_HEADING] += turn * np.sin(2.0 * times[:41])
+    current[:, reference.STATE_HEADING] += turn * np.sin(turn_frequency * times[:41])
     return torch.as_tensor(previous), torch.as_tensor(current)
 
 
@@ -192,6 +192,14 @@ def test_extended_comfort_gives_the_verdicts_of_navsims_own_code(column, shift):
     previous, current = (torch.stack(drives) for drives in zip(*pairs, strict=True))
     verdicts = extended_comfort_torch(previous, current, 0.1, shift)
     assert verdicts.bool().tolist() == [row[column] for row in NAVSIM_EXTENDED_COMFORT]
+
+
+@pytest.mark.parametrize("shift", [1, 5])
+def test_extended_comfort_limits_the_yaw_rate_of_a_slow_turn(shift):
+    """NAVSIM's own code refuses this pair too. Only its yaw rate is over a limit; in the table above the jerk or the yaw acceleration decides."""
+    drives = _drive_pair(0, 0, 0.4, shift, turn_frequency=0.5)
+    previous, current = (drive[None] for drive in drives)
+    assert not extended_comfort_torch(previous, current, 0.1, shift).bool().item()
 
 
 class TestLaneChangeExemption:

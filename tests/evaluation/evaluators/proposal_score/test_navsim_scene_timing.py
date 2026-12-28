@@ -250,6 +250,20 @@ def test_a_plan_with_a_nonfinite_pose_is_refused(which):
         )
 
 
+def test_only_the_poses_of_the_horizon_must_be_finite():
+    """The pose at 4.1 s is not scored, so a NaN there changes nothing; one at 4 s is refused."""
+    scene = scene_with_native_map()
+    config = T4NavSimScorerConfig(device="cpu", metric_names=["ego_progress"])
+    scorer = T4NavSimScorer(config)
+    poses = np.zeros((60, 3))
+    expected = scorer.score(plan_of(poses), scene).metrics
+    poses[40, 0] = np.nan
+    assert scorer.score(plan_of(poses), scene).metrics == expected
+    poses[39, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        scorer.score(plan_of(poses), scene)
+
+
 def test_unconsumed_annotation_times_do_not_block_collision_scoring():
     scene = scene_with_native_map()
     empty = scene_boxes(np.empty((0, 9)), np.empty(0, dtype=int))

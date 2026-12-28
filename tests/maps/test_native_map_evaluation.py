@@ -257,6 +257,13 @@ def test_red_crossing_uses_actual_path_even_outside_the_mission_route():
     )
 
 
+def test_the_traffic_light_rule_refuses_a_plan_with_a_nonfinite_pose():
+    """No crossing can be read from it, which would count as none."""
+    frame = scene_with_native_map().current_frame
+    with pytest.raises(ValueError, match="finite"):
+        traffic_light_compliance(frame, [[0, 0, 0], [np.nan, 0, 0]], frame.ego_status.ego_shape)
+
+
 def test_trajectory_reuses_lane_interpretation_without_caching_across_observations(monkeypatch):
     import e2e_devkit.maps.queries as geometry
 
