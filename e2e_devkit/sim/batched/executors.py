@@ -117,7 +117,7 @@ class PlacedTrackingExecutor:
     slow_mps: float = 0.2
     """The speed under which the plan's offset from the ego, a few cm, outweighs the plan's own motion, so the ego follows the plan's mean step instead of its pose.
 
-    This is a regime of this executor, not the devkit's `STANDSTILL_MPS`.
+    This is a regime of this executor and of `PurePursuitExecutor`, not the devkit's `STANDSTILL_MPS`.
     """
 
     def prepare(self, plan: torch.Tensor, dt: float) -> torch.Tensor:
@@ -245,9 +245,10 @@ class PurePursuitExecutor:
     plan's offset from it, a few cm that must not move an ego whose plan stands still:
 
     - a new plan whose following step is slower than `PlacedTrackingExecutor.slow_mps` moves the ego
-      by at most that step;
-    - a next pose behind the ego moves it by the plan's following step or its mean step over the next
-      second, the shorter, and not at all when that is backwards.
+      by at most that step; a plan of one pose has none and is driven to;
+    - a backward step to the next pose, from the ego or, on a plan made earlier, from the pose before,
+      moves the ego by the plan's following step or its mean step over the next second, the shorter,
+      and not at all when that is backwards too.
 
     With `longitudinal="autoware"` the length is that of the e2e planner node, Autoware's stop point
     fixer and PID controller (`sim.batched.longitudinal`), which read the speed
@@ -363,9 +364,9 @@ class PurePursuitExecutor:
         behind = (step * own).sum(-1) < 0
         mean, _ = _mean_motion(plan, plan_step, own, dt)
         length = torch.where(behind, mean.clamp(min=0.0), torch.linalg.vector_norm(step, dim=-1))
-        # the plan's own next step, which does not hold its offset from the ego
+        # the plan's own next step, which does not hold its offset from the ego; one pose has none
         pace = ((ahead[:, min(1, count - 1), :2] - ahead[:, 0, :2]) * own).sum(-1).clamp(min=0.0)
-        slow = (plan_step == 0) & (pace < PlacedTrackingExecutor.slow_mps * dt)
+        slow = (count > 1) & (plan_step == 0) & (pace < PlacedTrackingExecutor.slow_mps * dt)
         length = torch.where(slow | behind, torch.minimum(length, pace), length)
         if self.longitudinal == "autoware":
             length = self._autoware(followed, dt)

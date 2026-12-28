@@ -257,10 +257,21 @@ def test_an_offset_that_fades_within_the_plan_moves_the_ego_by_the_mean_step_onl
     assert x == pytest.approx(float(fading[10] - fading[0]) / 10)
 
 
-def test_a_plan_that_moves_is_followed_from_the_ego_to_its_first_pose() -> None:
-    """At 0.5 m/s and 3 cm ahead, the first tick covers the 5 cm of the plan and the 3 cm to it."""
-    ((x, speed),) = _follow(PurePursuitExecutor(VEHICLE), 0.5, _from_speed(0.0, 0.03), 1)
-    assert (x, speed) == (pytest.approx(0.08), pytest.approx(0.8))
+@pytest.mark.parametrize("speed, covered", [(0.15, 0.015), (0.25, 0.055), (0.5, 0.08)])
+def test_a_plan_faster_than_0_2_mps_is_followed_from_the_ego_to_its_first_pose(
+    speed, covered
+) -> None:
+    """The first tick covers the plan's step and the 3 cm to the plan; behind a slower plan, the step alone."""
+    ((x, now),) = _follow(PurePursuitExecutor(VEHICLE), speed, _from_speed(0.0, 0.03), 1)
+    assert (x, now) == (pytest.approx(covered), pytest.approx(covered / DT))
+
+
+def test_a_plan_of_one_pose_is_driven_to() -> None:
+    """It has no following step, which must not read as a plan that stands still."""
+    driven = _follow(
+        PurePursuitExecutor(VEHICLE), 5.0, lambda speed: _from_speed(0.0)(speed)[:1], 3
+    )
+    assert driven == [(pytest.approx(0.5 * tick), pytest.approx(5.0)) for tick in (1, 2, 3)]
 
 
 def test_a_plan_that_reverses_does_not_drive_the_ego_forwards() -> None:
@@ -269,16 +280,17 @@ def test_a_plan_that_reverses_does_not_drive_the_ego_forwards() -> None:
     assert _follow(PurePursuitExecutor(VEHICLE), 0.0, lambda _: plan, 5) == [(0.0, 0.0)] * 5
 
 
-def test_a_plan_followed_from_an_earlier_tick_is_not_limited_by_its_following_step() -> None:
-    """From its fourth step a plan that stops after 0.4 m still covers its 0.1 m step."""
+@pytest.mark.parametrize("stop, x, speed", [(0.4, 0.4, 1.0), (0.2, 0.3, 0.0)])
+def test_a_plan_followed_from_an_earlier_tick_keeps_its_own_steps(stop, x, speed) -> None:
+    """From its fourth pose a plan that stops after 0.4 m still covers its 0.1 m step; one that backs up by 0.1 m leaves the ego standing."""
     world = torch.zeros(1, 30, 4, dtype=torch.float64)
-    world[0, :4, 0], world[0, 4:, 0], world[..., 2] = torch.tensor([0.1, 0.2, 0.3, 0.4]), 0.4, 1.0
+    world[0, :3, 0], world[0, 3:, 0], world[..., 2] = torch.tensor([0.1, 0.2, 0.3]), stop, 1.0
     pose = torch.tensor([[0.3, 0.0, 1.0, 0.0]], dtype=torch.float64)
     now, step = torch.tensor([1.0], dtype=torch.float64), torch.tensor([3])
     pose, now = step_executor(
         PurePursuitExecutor(VEHICLE), pose, now, world, step, pose[:, None].repeat(1, 2, 1), DT
     )
-    assert (float(pose[0, 0]), float(now[0])) == (pytest.approx(0.4), pytest.approx(1.0))
+    assert (float(pose[0, 0]), float(now[0])) == (pytest.approx(x), pytest.approx(speed))
 
 
 def test_executor_spec_gives_vehicle_models_their_vehicles() -> None:
