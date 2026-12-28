@@ -31,9 +31,10 @@ def lane_half_widths(lane: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """The median `(left, right)` boundary offset lengths `(...)` of the points of lanelets `(..., P, D)`."""
     padding = ~valid_point_mask(lane)
     left, right = lane[..., 4:6].norm(dim=-1), lane[..., 6:8].norm(dim=-1)
+    # quantile(0.5), not median: of an even number of points, median takes the lower middle one.
     return (
-        left.masked_fill(padding, torch.nan).nanmedian(dim=-1).values,
-        right.masked_fill(padding, torch.nan).nanmedian(dim=-1).values,
+        left.masked_fill(padding, torch.nan).nanquantile(0.5, dim=-1),
+        right.masked_fill(padding, torch.nan).nanquantile(0.5, dim=-1),
     )
 
 
