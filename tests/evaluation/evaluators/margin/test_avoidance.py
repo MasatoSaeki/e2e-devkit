@@ -249,3 +249,23 @@ def test_same_way_is_measured_only_for_a_rule_that_reads_it(monkeypatch):
     for episode in episodes:  # with road users and without
         with pytest.raises(ValueError, match="same_way"):
             avoidance(dataclasses.replace(episode, same_way=None))
+
+
+def test_the_median_speed_of_an_even_number_of_rows_is_between_the_middle_two():
+    # 40 rows at 0.2 m/s and 40 at 2.0 m/s, with a gap between them so that no speed is fitted
+    # across it: the median is 1.1 m/s, not under standing_mps (1 m/s), so the car is moving.
+    rows = np.r_[0:40, 50:90]
+    x = np.where(rows < 45, 30.0 + 0.2 * T[rows], 30.0 + 2.0 * (T[rows] - 4.5))
+    car = road_user("car", CAR, x, RIGHT, ticks=rows)
+    executed = scene(ego_poses(lateral=swerve), [car], map_data=TWO_WAY)
+    result = evaluate(executed, kind="avoidance", trailing_vehicle=True)
+    assert roles(result) == {"car": {"road_user"}}
+
+
+def test_the_median_heading_of_an_even_number_of_rows_is_between_the_middle_two():
+    # 40 rows heading 100 deg off the ego's way and 40 heading 160 deg off it: the median is
+    # 130 deg, over oncoming_heading_deg (120 deg), so the moving car is oncoming.
+    yaw = np.deg2rad(np.where(np.arange(80) < 40, 100.0, 160.0))
+    car = road_user("car", CAR, 45.0 - 5.0 * T[:80], 2.6, yaw=yaw, ticks=np.arange(80))
+    executed = scene(ego_poses(lateral=swerve), [car], map_data=TWO_WAY)
+    assert roles(evaluate(executed, kind="avoidance")) == {"car": {"oncoming"}}

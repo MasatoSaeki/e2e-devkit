@@ -184,7 +184,9 @@ inference, then scores the retained Scenes. Set `recording: portable` or
 `recording: reference` to [save a run for independent scoring](evaluation-runs.md).
 The default skips recording. An existing [plan directory](#score-stored-plans)
 can also supply predictions. A failed case remains an individual
-scoring error; other cases can still be scored.
+scoring error; other cases can still be scored. The command then finishes the report, logs which
+evaluators lost cases and exits with code 1. A rank started with `--rank`/`--world-size` leaves
+that to the merge.
 
 `case_policy` optionally delegates evaluator selection and output naming to the calling
 application, `span_policy` the span each sample is judged over from its anchor time, and
@@ -311,7 +313,10 @@ Case records are authoritative and contain failures as well as successes.
 Detail files are successful evaluator outputs, not the denominator of the run.
 Summaries expose expected/completed/error/pass/fail/unjudged counts, evaluator
 aggregates and caller-defined groups. Group denominators
-are independent because tags can overlap.
+are independent because tags can overlap. `evaluator_counts` gives, for every configured
+evaluator, how many of its cases it `scored`, failed on (`errors`) or got no Scene or valid plan
+for (`unavailable`), as `summary` does in the report of `t4e2e evaluate`. An evaluator without any
+scored case is named only there.
 
 ## Parallel execution
 
@@ -373,8 +378,10 @@ and read-only after subsequent reads. Model outputs are copied before handing
 them to scoring, so reuse of a model's buffers cannot change a result. All writes and drawing finish
 before a completion summary is published. Background failures propagate to the caller.
 
-`--launch-ranks N` starts one process per GPU (on the CPU without one), each with its own Source, adapter/map
-caches and model. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
+`--launch-ranks N` starts one process per GPU (on the CPU with `--device cpu` or without a GPU), each with its own Source, adapter/map
+caches and model. `--device` is the driver's: with `--device cpu`, an evaluator with `device: auto` still uses a
+visible GPU, so many ranks may share one. Give it `device: cpu`, or set `CUDA_VISIBLE_DEVICES=-1`, to keep the
+whole run on the CPU. The shared `common.launch.shard` rule assigns complete recordings in contiguous shares,
 ordered by map so that a rank's recordings share maps and a map is loaded on as few ranks as possible; a
 recording larger than a share stays whole on one rank. Samples from one recording remain together in Source
 order, retaining global indices and case IDs. Workers derive identical assignments from the same Source
@@ -390,9 +397,10 @@ A run with fewer recordings than workers leaves some workers without samples.
 
 External launchers can pass `--rank N --world-size W` (or set `RANK` and `WORLD_SIZE`), then `--action merge`.
 
-Re-running a rank evaluates all of its samples and replaces its records. After recording
-a run, choose a fresh output directory even if the next job disables recording.
-This keeps each `recording/run.json` with its original report. Use `--action merge`
+Re-running a rank evaluates all of its samples and replaces its records, but never a
+recording: after recording a run, choose a fresh output directory even if the next job disables
+recording. This keeps each `recording/run.json` with its original report. A run that failed before
+it recorded a case leaves its directory free. Use `--action merge`
 to rebuild a report from existing ranks. Merge checks the declared case indices and
 rejects duplicates and mismatched configurations.
 
@@ -473,13 +481,15 @@ annotated [proposal-score example](examples/evaluators/proposal_score.yaml)
 lists sampling and missing-context options. The CLI YAML integration tests run
 this combination through inference, saved-prediction scoring, persistence and
 merge on both CPU and CUDA. The scorer's `device` is independent of the
-model's: `auto` (the default) means the rank's own device (`cuda:N` on a rank on GPU N,
-the CPU on a CPU rank), an explicit device stays.
+model's: `auto` (the default) means the rank's GPU (`cuda:N` on a rank on GPU N), also
+with `--device cpu`, and the CPU only where no GPU is visible. An explicit device stays.
 
 The job loads the union of model and evaluator evidence, including proposal
 route/light requirements. With the default 4-second horizon at 0.1-second
-sampling the scorer needs 40 future rows, and 49 with the time-to-collision metric (its last
-projection step, `ttc_projection_steps`, is 9 rows past the horizon). Sources must provide that window and
+sampling the scorer needs 40 future rows. The time-to-collision metric of `version: v1` needs 49: as in
+NAVSIM v1.1 it projects from every pose of the plan, and the last projection step, `ttc_projection_steps`,
+is 9 rows past the horizon. That of `version: v2` projects, as in NAVSIM v2, only from the poses whose
+projection ends within the horizon, so it needs a horizon of at least 0.9 s. Sources must provide that window and
 valid component timestamps; selecting an evaluator does not extend a Source's
 window or make incompatible evidence valid. V2 history comfort consumes all
 aligned history supplied by the Source, with no minimum. Keep the history
@@ -586,7 +596,7 @@ selects all configured evaluators; an empty list or an unknown name is rejected.
 Every record belongs to `all` and to the groups `tag_groups` gives it (above), counted once. The
 span a sample is judged over (`span_policy`, below; seconds, positive) is the time after the anchor, such as
 the span its case was selected for: every behavior evaluator then judges it over
-that instead of its own horizon. The span, rounded to whole steps of the Scene's interval, replaces the horizon before
+that instead of its own horizon. The span, rounded to whole steps of the Scene's interval (the nearest, half to even), replaces the horizon before
 anything is cut to it: the prediction must cover the span (not the horizon), and it and
 the recorded future are taken over the span, and the runner checks that the Scene
 records the future over the span (not the horizon). `object_avoidance` judges the
@@ -594,7 +604,8 @@ neighbours observed within the span by their own clocks (rows up to the timestam
 tolerance past it are read for that), and projects or checks nothing observed after it;
 the clocks of those later rows are not checked against the tolerance either. It reports
 the span as the time judged, however many rows were observed within it, and a span with
-no row observed within it is unmeasured (`status_code` 2).
+no row observed within it is unmeasured (`status_code` 2). An unmeasured case, with or without
+a span, has no verdict: its `success_rate_percent` is null and it is left out of that mean.
 Whether the Scene records any neighbour is asked of its whole recorded future, so a
 neighbour seen only after the span leaves the span unmeasured (`status_code` 2)
 whatever the horizon setting. It is recorded in the case metadata; `None` keeps each

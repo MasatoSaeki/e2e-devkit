@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from e2e_devkit.common.errors import DevkitError
-from e2e_devkit.common.validation import require_choice
+from e2e_devkit.common.validation import require_choice, require_int
 from e2e_devkit.data.t4.constants import (
     ANNOTATION_SETTINGS,
     DEFAULT_CENTER_STRIDE,
@@ -90,6 +90,14 @@ class DataListBuildConfig:
             ("tag_scope", set(TAG_SCOPES)),
         ):
             object.__setattr__(self, name, require_choice(getattr(self, name), name, choices))
+        for name, minimum in (
+            ("center_stride", 1),
+            ("center_pair_period", 2),
+            ("max_scenes", 1),
+            ("limit_per_scene", 1),
+        ):
+            if (count := getattr(self, name)) is not None:
+                require_int(count, name, minimum=minimum)
         for tag in (*self.include_tags, *self.exclude_tags):
             key, _, value = tag.partition(":")
             if not key or not value:
@@ -371,8 +379,6 @@ def center_pairs(rows: Sequence[int], period: int, stride: int) -> List[int]:
     successor was dropped is kept alone rather than paired with a further window.
     """
 
-    if period < 2:
-        raise DataListBuildError("--center-pair-period must be at least 2")
     kept: List[int] = []
     for index in range(0, len(rows), period):
         kept.append(rows[index])

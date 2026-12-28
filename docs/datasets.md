@@ -271,8 +271,9 @@ t4e2e evaluate-scene-open-loop open_loop.yaml --output-dir outputs/open_loop --l
 
 `input.validate` defaults to `true` for semantic Scene and map-association checks.
 Use `input: {data_list: lists/open_loop.json, validate: false}` for datasets already
-validated at publication. Index identity, payload hashes and resource checks still
-run. The Driver's model-input validation is configured independently.
+validated at publication. The index identity, the payload hashes of ranges and the resource
+checks still run; the payload hash of a stored window is not checked, so a window rewritten at the
+same size is read as it is. The Driver's model-input validation is configured independently.
 
 ### Scenario and lap closed loop
 

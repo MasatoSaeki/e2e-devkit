@@ -16,6 +16,7 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.areas import ego_ar
 from e2e_devkit.evaluation.contacts.collisions import (
     TrackTensors,
     no_at_fault_collision_torch,
+    ttc_projection_steps,
     ttc_torch,
 )
 from e2e_devkit.evaluation.evaluators.proposal_score.kernels.scene import MapTensors, items_by_map
@@ -110,6 +111,9 @@ def contact_metrics(
 ) -> tuple[torch.Tensor, torch.Tensor]:  # no-at-fault collision [B], time to collision [B]
     """Score each item's plan in its own window.
 
+    Time to collision is judged at each pose whose whole projection has observed rows, and is NaN
+    without such a pose.
+
     The collision kernels run once per group of items with the same number of reachable tracks and
     the same kind of ``area_known``, so no item is padded: unknown map-dependent contacts cannot
     settle a track.
@@ -141,7 +145,7 @@ def contact_metrics(
     for index, (columns, known) in enumerate(zip(reachable, area_known, strict=True)):
         groups.setdefault((len(columns), known is None), []).append(index)
     nc = torch.empty(len(scenes), dtype=simulated.dtype, device=simulated.device)
-    ttc = torch.empty_like(nc)
+    ttc = torch.full_like(nc, float("nan"))
     for rows in groups.values():
         columns = torch.stack([reachable[row] for row in rows])  # [G, A]
         members = TrackTensors(
@@ -159,7 +163,13 @@ def contact_metrics(
         nc[rows] = no_at_fault_collision_torch(*ego, members, area_known=known)[:, 0].to(
             simulated.dtype
         )
+        judged = tracks.valid.shape[-2] - ttc_projection_steps(interval_s)[-1]
+        if judged <= 0:
+            continue
         ttc[rows] = ttc_torch(
-            *ego, in_intersection[rows][:, None], members, interval_s, area_known=known
+            *(value[:, :, :judged] for value in (*ego, in_intersection[rows][:, None])),
+            members,
+            interval_s,
+            area_known=None if known is None else known[:, :, :judged],
         )[:, 0].to(simulated.dtype)
     return nc, ttc
