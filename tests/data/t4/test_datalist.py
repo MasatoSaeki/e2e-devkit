@@ -69,10 +69,9 @@ def test_absolute_and_traversal_rows_are_rejected(tmp_path):
 def test_a_list_rejects_implicitly_typed_entries(tmp_path, scenes, runs):
     """JSON has one number type, so a float centre is a silent truncation.
 
-    ``RowView.__getitem__`` hands back a Python ``int`` on purpose -- the
-    evaluation digest serialises rows through ``json.dumps(..., default=str)``,
-    where ``1.0`` and ``"1"`` both survive as something that is not ``1`` and
-    changes every ``data_digest`` without anything noticing.
+    ``RowView.__getitem__`` hands back a Python ``int`` on purpose: the evaluation
+    digest reads rows as JSON, where ``1.0`` and ``"1"`` are not ``1`` and would
+    change every ``data_digest`` without anything noticing.
     """
 
     path = tmp_path / "bad.json"
