@@ -1155,3 +1155,15 @@ def test_scored_steps_keep_the_lane_s_last_segment_and_take_no_predictions():
     assert scored_steps(lanes, centres, within, scene, 0.5).all()
     empty = scored_steps(lanes, centres[:0], within[:0], scene[:0], 0.5)
     assert empty.shape == (0, 30)
+
+
+@pytest.mark.parametrize(
+    "evaluator, name",
+    [
+        (StopLineEvaluator, "stopping_deceleration_mps2"),
+        (LaneChangeEvaluator, "minimum_lateral_shift_m"),
+    ],
+)
+def test_a_zero_the_rule_cannot_use_is_refused_when_the_evaluator_is_built(evaluator, name):
+    with pytest.raises(ValueError, match=name):
+        evaluator(**{name: 0})

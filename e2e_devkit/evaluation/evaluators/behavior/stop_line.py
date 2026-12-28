@@ -22,6 +22,7 @@ class StopLineEvaluator(BehaviorEvaluator):
         "stop_line_tolerance_m": 0.5,
         "standstill_mps": STANDSTILL_MPS,
     }
+    positive_parameters = frozenset({"stopping_deceleration_mps2"})
     geometry = True
     geometry_keys = ("route_lanes", "stop_lines")
     zero_rows_absent = True

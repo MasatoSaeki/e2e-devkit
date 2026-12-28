@@ -10,7 +10,6 @@ from __future__ import annotations
 import torch
 
 from e2e_devkit.common.validation import require_float
-from e2e_devkit.evaluation.defaults import DEFAULT_HORIZON_S
 from e2e_devkit.evaluation.evaluators.behavior.metrics import (
     MetricEvaluation,
     masked_max,
@@ -111,11 +110,9 @@ def evaluate_lane_change(
     A sample fails when its source lane does not run along the ego or its recorded ego changed no
     lane.
     """
-    horizon_s = float(parameters.get("horizon_s", DEFAULT_HORIZON_S))
-    minimum_lateral_shift_m = float(
-        parameters.get("minimum_lateral_shift_m", DEFAULT_MINIMUM_LATERAL_SHIFT_M)
-    )
-    chain_tolerance_m = float(parameters.get("chain_tolerance_m", DEFAULT_CHAIN_TOLERANCE_M))
+    horizon_s = float(parameters["horizon_s"])
+    minimum_lateral_shift_m = float(parameters["minimum_lateral_shift_m"])
+    chain_tolerance_m = float(parameters["chain_tolerance_m"])
     require_float(
         minimum_lateral_shift_m, "lane_change minimum_lateral_shift_m", minimum=0.0, inclusive=False
     )
