@@ -355,7 +355,7 @@ def json_value(value: Any, *, what: str, require_finite: bool = False) -> Any:
 
     :param value: the value to coerce.
     :param what: what to call the value in an error message, e.g.
-        ``"configuration value"``.
+        ``"configuration value"``; an item of a mapping adds its key, ``"….key"``.
     :param require_finite: reject ``NaN``/``Infinity``, which a submission must
         not carry even though a metric legitimately may.
     :return: JSON data.
@@ -368,7 +368,7 @@ def json_value(value: Any, *, what: str, require_finite: bool = False) -> Any:
         return value
     if isinstance(value, Mapping):
         return {
-            str(key): json_value(item, what=what, require_finite=require_finite)
+            str(key): json_value(item, what=f"{what}.{key}", require_finite=require_finite)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
