@@ -546,8 +546,9 @@ class SessionDriver(ModelDriver):
                 session.tick += 1
         except BaseException as error:
             batch_error = error
-        # Cleanup is part of batch success: attempt every temporary session. Outside the handler:
-        # inside it, a cleanup error holds the batch error, and as its cause is held by it.
+        # Cleanup is part of batch success: attempt every temporary session. This runs outside the
+        # handler: inside it, a cleanup error would have the batch error as its context while being
+        # its cause, and that cycle would keep the failed batch in memory.
         cleanup_error = None
         try:
             for session in throwaway:

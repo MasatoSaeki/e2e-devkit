@@ -489,12 +489,15 @@ def test_what_was_not_measured_is_null_in_a_row_and_its_summaries(native) -> Non
     assert [empty[key] for key in (*keys, "gt_deviation_unmeasured_rate")] == [None] * 4
 
 
-def test_an_infinity_in_a_value_that_is_always_measured_is_not_null(native) -> None:
-    """It is an error, not a value with nothing to measure: the row cannot be written."""
-    pose = native.results["pose"].clone()
-    pose[0, 5, 0] = math.inf
-    (row,), _ = closed_loop_rows(native.jobs, {**native.results, "pose": pose}, 0.1)
+def test_an_infinity_in_a_value_that_is_always_measured_is_not_null(native, tmp_path) -> None:
+    """It is an error, not a value with nothing to measure: neither the row nor the trace can be written."""
+    results = {**native.results, "pose": native.results["pose"].clone()}
+    results["pose"][0, 5, 0] = math.inf
+    (row,), _ = closed_loop_rows(native.jobs, results, 0.1)
     assert row["progress_m"] == math.inf
+    settings = {"run": "r", "goal_reach_m": 0.5, "unstick_after": 0, "diverge_after": 30}
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        write_traces(native.jobs, results, 0.1, [tmp_path], settings)
 
 
 def test_a_tick_without_a_recorded_segment_has_a_null_deviation_in_the_trace(tmp_path) -> None:

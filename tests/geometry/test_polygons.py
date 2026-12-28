@@ -163,7 +163,7 @@ def test_polygons_containing_gives_the_pairs_of_the_full_ray_cast():
     point, polygon = polygons_containing(points, starts, ends)
     expected = points_in_polygons(points[:, None], starts[None], ends[None]).nonzero(as_tuple=True)
     assert torch.equal(torch.stack([point, polygon]), torch.stack(expected))
-    for max_pairs in (1, 7, 30):  # a point at a time, and chunks cutting through the points
+    for max_pairs in (1, 7, 30):  # the set against a polygon at a time, then a few points at a time
         chunked = polygons_containing(points, starts, ends, max_pairs=max_pairs)
         assert torch.equal(torch.stack(chunked), torch.stack(expected))
     # Sets of points: the same pairs, with the boxes given or not, and past an unknown point.

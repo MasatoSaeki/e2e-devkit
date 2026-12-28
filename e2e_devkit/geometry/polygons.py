@@ -117,8 +117,8 @@ def polygons_containing(
     their bounding boxes meet, and ray cast only for the points in its box, so many points against
     every lane of a map stay cheap; padding edges collapsed onto a vertex leave the box unchanged.
     `bounds` `(M, 4)`, the boxes as `[min_x, min_y, max_x, max_y]`, saves computing them from the
-    edges. Point-polygon pairs, then point-edge pairs, are taken in chunks of at most `max_pairs` to
-    bound memory.
+    edges. To bound memory, point-polygon pairs, then point-edge pairs, are taken in chunks of at most
+    `max_pairs`, or of one set against one polygon and of one point against one polygon's edges.
     """
     empty = torch.empty(0, dtype=torch.long, device=points.device)
     if not points.numel() or not edge_starts.numel():
