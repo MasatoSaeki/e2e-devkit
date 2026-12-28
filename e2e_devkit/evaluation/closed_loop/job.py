@@ -225,7 +225,7 @@ def run_rank(
         for job, row in zip(batch.jobs, rows, strict=True):
             row["passed"] = passes(row, rules.of(job.group))
             row["group"] = job.key
-        _append_lines(segments, rows)
+        _append_lines(segments, rows, allow_nan=False)
         _append_lines(tdigests, (side for side in sidecars if len(side) > 1))
         if source.mining is not None:
             _append_lines(mined, batch.mined)
@@ -359,13 +359,13 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         summary["mpd"] = mpd(mined)
     if labels:
         profile, samples = _mined_samples(rank_dirs, mined)
+    segments = "".join(json.dumps(r, default=float, allow_nan=False) + "\n" for r in rows)
+    json.dumps(summary, allow_nan=False)
     scope = records[0]["scope"]
     output_dir.mkdir(parents=True, exist_ok=True)
     if not any(in_place):
         _publish_traces(traces, output_dir)
-    write_text_atomic(
-        output_dir / "segments.jsonl", "".join(json.dumps(r, default=float) + "\n" for r in rows)
-    )
+    write_text_atomic(output_dir / "segments.jsonl", segments)
     write_text_atomic(
         output_dir / "tdigests.jsonl",
         "".join(json.dumps(s, default=float) + "\n" for s in sidecars),
@@ -379,7 +379,7 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
         _merge_mined_scenes(rank_dirs, output_dir, profile, samples)
     else:
         _remove_tree(output_dir / MINED_SCENES)
-    write_json_atomic(output_dir / "summary.json", summary, sort_keys=False)
+    write_json_atomic(output_dir / "summary.json", summary, sort_keys=False, allow_nan=False)
     write_json_atomic(
         output_dir / "run.json",
         {
@@ -461,9 +461,13 @@ def _merge_mined_scenes(
     writer.finish()
 
 
-def _append_lines(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+def _append_lines(
+    path: Path, records: Iterable[Mapping[str, Any]], *, allow_nan: bool = True
+) -> None:
     """Append ``records`` to a JSON-lines file."""
-    text = "".join(json.dumps(record, default=float) + "\n" for record in records)
+    text = "".join(
+        json.dumps(record, default=float, allow_nan=allow_nan) + "\n" for record in records
+    )
     with path.open("a", encoding="utf-8") as stream:
         stream.write(text)
 

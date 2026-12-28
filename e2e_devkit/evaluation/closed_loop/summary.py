@@ -235,6 +235,27 @@ def merged_percentile(digests: list[dict], percentile: float) -> float:
     return float(np.interp(float(percentile) / 100 * weights.sum(), midranks, means))
 
 
+#: The values whose infinity marks that there was nothing to measure.
+_INFINITE_UNMEASURED = frozenset(
+    {
+        "clearance_min_m",
+        "clearance_mean_m",
+        "clearance_p5_m",
+        "strongest_mps2",
+        "mean_gt_deviation_m",
+    }
+)
+
+
+def _null_unmeasured(values: dict) -> dict:
+    """`values` with None where an infinity marks that there was nothing to measure. Any other
+    infinity is an error and stays, so writing the row refuses it."""
+    return {
+        key: None if key in _INFINITE_UNMEASURED and value == math.inf else value
+        for key, value in values.items()
+    }
+
+
 def closed_loop_rows(
     jobs: list, results: dict[str, torch.Tensor], dt: float
 ) -> tuple[list[dict], list[dict]]:
@@ -263,11 +284,11 @@ def closed_loop_rows(
             "perception_mode": entry.perception_mode,
             "frames": frames,
         }
-        row.update({key: metrics[key] for key in ROW_FLAT})
+        row.update(_null_unmeasured({key: metrics[key] for key in ROW_FLAT}))
         for name in ROW_BLOCKS:
             block = metrics[name]
             keys = BLOCK_KEYS.get(name, tuple(block))
-            row[name] = {key: block[key] for key in keys}
+            row[name] = _null_unmeasured({key: block[key] for key in keys})
         if comfort is not None:
             row["comfort"] = {key: value[index].item() for key, value in comfort.items()}
         side: dict[str, Any] = {"route": entry.route_id}
@@ -314,23 +335,21 @@ def _pool_clearance(rows: list[dict], digests: list[dict], name: str) -> dict:
     The mean is weighted by each row's steps with a finite clearance. The percentile is read from the merged digests.
     """
     mins = [
-        row[name]["clearance_min_m"] for row in rows if math.isfinite(row[name]["clearance_min_m"])
+        row[name]["clearance_min_m"] for row in rows if row[name]["clearance_min_m"] is not None
     ]
     measured = [
         row
         for row in rows
-        if math.isfinite(row[name]["clearance_mean_m"]) and row[name]["clearance_finite_steps"] > 0
+        if row[name]["clearance_mean_m"] is not None and row[name]["clearance_finite_steps"] > 0
     ]
     means = [row[name]["clearance_mean_m"] for row in measured]
     weights = [row[name]["clearance_finite_steps"] for row in measured]
     found = [side[name] for side in digests if name in side]
-    p5s = [
-        row[name]["clearance_p5_m"] for row in rows if math.isfinite(row[name]["clearance_p5_m"])
-    ]
+    p5s = [row[name]["clearance_p5_m"] for row in rows if row[name]["clearance_p5_m"] is not None]
     return {
-        "clearance_min_m": min(mins) if mins else math.inf,
-        "clearance_mean_m": float(np.average(means, weights=weights)) if means else math.inf,
-        "clearance_p5_m": merged_percentile(found, 5) if found else (min(p5s) if p5s else math.inf),
+        "clearance_min_m": min(mins, default=None),
+        "clearance_mean_m": float(np.average(means, weights=weights)) if means else None,
+        "clearance_p5_m": merged_percentile(found, 5) if found else min(p5s, default=None),
     }
 
 
@@ -373,7 +392,8 @@ def pool_gt_deviation(items: list[dict]) -> dict:
     """Pool the mean recorded-path deviation and its unmeasured rate of segment rows or summaries.
 
     The mean is weighted by measured ticks and the rate by observed ticks (``reproducer``): a
-    diverged rollout is observed once more than it has steps, at the pose that ended it.
+    diverged rollout is observed once more than it has steps, at the pose that ended it. Each is None
+    where nothing was measured.
     """
     observed = [
         item["reproducer"]["normal_steps"] + item["reproducer"]["repeat_steps"] for item in items
@@ -384,7 +404,7 @@ def pool_gt_deviation(items: list[dict]) -> dict:
             count * (1.0 - float(item["gt_deviation_unmeasured_rate"])),
         )
         for item, count in zip(items, observed, strict=True)
-        if math.isfinite(float(item["mean_gt_deviation_m"]))
+        if item["mean_gt_deviation_m"] is not None
     ]
     weighted = [(value, weight) for value, weight in weighted if weight > 0]
     weight = sum(w for _, w in weighted)
@@ -392,10 +412,11 @@ def pool_gt_deviation(items: list[dict]) -> dict:
     rate = sum(
         count * float(item["gt_deviation_unmeasured_rate"])
         for item, count in zip(items, observed, strict=True)
+        if count
     )
     return {
-        "mean_gt_deviation_m": sum(v * w for v, w in weighted) / weight if weight else math.inf,
-        "gt_deviation_unmeasured_rate": rate / total if total else 0.0,
+        "mean_gt_deviation_m": sum(v * w for v, w in weighted) / weight if weight else None,
+        "gt_deviation_unmeasured_rate": rate / total if total else None,
     }
 
 
@@ -414,7 +435,7 @@ def summarize(rows: list[dict], digests: list[dict]) -> dict:
     border_block.update(_pool_clearance(rows, digests, "road_border"))
     brake = _family(rows, "strong_brake", (None,), total, ("thresh_mps2", STRONG_BRAKE_MPS2))
     brake["strongest_mps2"] = min(
-        (r["strong_brake"]["strongest_mps2"] for r in rows), default=math.inf
+        (v for r in rows if (v := r["strong_brake"]["strongest_mps2"]) is not None), default=None
     )
     turn = {
         key: sum(int(row["turn_indicator"][key]) for row in rows)
@@ -433,10 +454,10 @@ def summarize(rows: list[dict], digests: list[dict]) -> dict:
         "gt_total_steps": sum(row["frames"] for row in rows),
         "mean_route_completion": float(np.mean([r["route_completion"] for r in rows]))
         if rows
-        else 0.0,
+        else None,
         **pool_gt_deviation(rows),
         "n_segments_diverged": diverged,
-        "diverged_segment_rate": diverged / n if n else 0.0,
+        "diverged_segment_rate": diverged / n if n else None,
         "object": object_block,
         "contact": {
             "count": sum(int(row["contact"]["count"]) for row in rows),
@@ -476,7 +497,7 @@ def summarize(rows: list[dict], digests: list[dict]) -> dict:
         "gt_speed": _pool_gt_speed(rows),
         "pass_count": passed,
         "fail_count": n - passed,
-        "pass_rate": passed / n if n else 0.0,
+        "pass_rate": passed / n if n else None,
         "n_routes": len({row["route"] for row in rows}),
     }
 
@@ -494,7 +515,7 @@ def groups_manifest(summaries: list[dict]) -> dict:
         )
         / n
         if n
-        else 0.0,
+        else None,
         **pool_gt_deviation(summaries),
         "total_curb_hits": sum(s["road_border"]["collision_count"] for s in summaries),
         "total_snaps": sum(s["reproducer"]["snap_count"] for s in summaries),
@@ -504,5 +525,5 @@ def groups_manifest(summaries: list[dict]) -> dict:
         "n_pass_segments": sum(s["pass_count"] for s in summaries),
         "n_fail_segments": sum(s["fail_count"] for s in summaries),
     }
-    out["pass_rate"] = out["n_pass_segments"] / n if n else 0.0
+    out["pass_rate"] = out["n_pass_segments"] / n if n else None
     return out
