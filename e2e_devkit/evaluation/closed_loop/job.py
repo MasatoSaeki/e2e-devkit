@@ -27,12 +27,14 @@ from e2e_devkit.common.artifact_io import (
     write_text_atomic,
 )
 from e2e_devkit.common.devices import resolve_device
+from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
     RankInfo,
     check_input_coverage,
     read_rank_records,
     write_rank_record,
 )
+from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.common.timing import NO_TIMING, StageTimer
 from e2e_devkit.common.validation import require_int, require_mapping, require_rank
 from e2e_devkit.data.t4.datalists import (
@@ -63,7 +65,7 @@ from e2e_devkit.sim.batched.simulator import (
     SimulatorConfig,
 )
 
-from .rollout import ClosedLoopInput, Perturbation, SceneInput
+from .rollout import ClosedLoopInput, Perturbation, SceneInput, episode_frames
 
 logger = logging.getLogger(__name__)
 
@@ -472,7 +474,25 @@ def _input_data_list(
         )
         if "episode_s" not in simulator:
             raise ValueError("an anchor data list requires simulator.episode_s")
+        _check_episodes_fit(data_list, float(simulator["episode_s"]))
     return data_list
+
+
+def _check_episodes_fit(data_list: AnchorDataList, episode_s: float) -> None:
+    """Refuse an ``episode_s`` longer than the recording left after a row of ``data_list``.
+
+    A shorter episode has a nearer goal, so its verdict does not compare with the others'.
+    """
+    interval_ns = data_list.dataset.interval_ns
+    frames = episode_frames(episode_s, interval_ns)
+    left = [data_list.dataset[scene]["rows"] - start for scene, start in data_list.rows]
+    short = sum(rows < frames for rows in left)
+    if short:
+        raise DevkitError(
+            f"simulator.episode_s is {episode_s:g} s, but {short} of {len(left)} rows of the data "
+            f"list have less recording left, the shortest {ns_to_s(min(left) * interval_ns):g} s: "
+            "set it to at most that, or build the list with a longer --future-seconds"
+        )
 
 
 def _named_modes(

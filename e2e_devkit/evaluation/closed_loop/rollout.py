@@ -18,7 +18,6 @@ import numpy as np
 import torch
 from t4scene import PlanningOutput, T4Scene
 from t4scene.data.ego import TurnIndicator
-from t4scene.data.timestamps import scene_interval_ns
 from t4scene.protobuf import MapResourceStore
 from torch.nn.utils.rnn import pad_sequence
 
@@ -158,6 +157,11 @@ def _batches(
     return batches
 
 
+def episode_frames(episode_s: float, interval_ns: int) -> int:
+    """The recorded rows of an episode of ``episode_s`` at one row every ``interval_ns``."""
+    return round(s_to_ns(episode_s) / interval_ns)
+
+
 @dataclass
 class SceneInput:
     """The rows of a T4 data list, rolled out with a Driver planning from each row's live Scene.
@@ -224,6 +228,13 @@ class SceneInput:
     def frame_interval_ns(self) -> int:
         """The frame interval of the data list's dataset."""
         return self.dataset.interval_ns
+
+    @property
+    def episode_frames(self) -> int:
+        """The recorded rows an anchor row rolls out: ``episode_s`` on the input's frame grid."""
+        if self.episode_s is None:
+            raise ValueError("an anchor data list requires episode_s")
+        return episode_frames(self.episode_s, self.frame_interval_ns)
 
     def label_steps(self, label: LabelRules) -> int:
         """The frames of a label of ``label``: its horizon on the input's frame grid, else ValueError."""
@@ -380,13 +391,7 @@ class SceneInput:
                 raise ValueError(f"{row.scene}: recording changed after the episode was selected")
             frames = row.end_row - row.start_row
         else:
-            if self.episode_s is None:
-                raise ValueError(f"{row.scene} row {row.start_row}: missing episode end")
-            step_ns = scene_interval_ns(store.times_ns)
-            frames = min(
-                round(s_to_ns(self.episode_s) / step_ns),  # type: ignore[operator]
-                store.rows - row.start_row,
-            )
+            frames = self.episode_frames
         start, stop = row.start_row, row.start_row + frames
         if "annotations" in self.driver.requirements.fields:
             first = store.first_object_observation(start, stop)
