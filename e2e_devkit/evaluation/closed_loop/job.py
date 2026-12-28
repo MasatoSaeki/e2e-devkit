@@ -11,7 +11,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -159,6 +159,10 @@ def run_rank(
     The rank takes every ``world_size``-th route from ``rank`` and writes ``segments_<rank>.jsonl``,
     ``tdigests_<rank>.jsonl``, ``failures_<rank>.csv``, the record ``rank_<rank>.json`` and, under
     ``rollouts/<group key>/``, one trace per route. ``timer`` times the stages.
+
+    The JSON-lines files and the failures are written with every finished batch, so a run that stops
+    early leaves the rows it judged. Only a complete rank has a record, and the merge reads no rank
+    without one.
     """
     rank, world_size = require_rank(rank, world_size)
     scope = {
@@ -167,15 +171,19 @@ def run_rank(
     }
     run = fingerprint(scope | {"world_size": world_size})
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / f"rank_{rank}.json").unlink(missing_ok=True)
+    segments, tdigests, mined = (
+        output_dir / f"{name}_{rank}.jsonl" for name in ("segments", "tdigests", "mined")
+    )
+    for stale in (output_dir / f"rank_{rank}.json", output_dir / f"failures_{rank}.csv", mined):
+        stale.unlink(missing_ok=True)
+    for path in (segments, tdigests) if source.mining is None else (segments, tdigests, mined):
+        write_text_atomic(path, "")
     _remove_tree(output_dir / "rollouts")
     # Captured before anything is read or rolled out: the record describes the input this rank saw.
     input_identity = source.input_record()
     assigned = source.assigned(rank, world_size)
-    position = {route: index for index, route in enumerate(assigned)}
-    lines: list[tuple[int, str, str | None]] = []
-    mined: list[tuple[int, str]] = []
     failures: list[tuple[str, str]] = []
+    failures_file = output_dir / f"failures_{rank}.csv"
     started = time.perf_counter()
     _remove_tree(output_dir / MINED_SCENES)
     writer = SceneDatasetWriter(
@@ -185,8 +193,6 @@ def run_rank(
         writer.path.mkdir(parents=True)
     for batch in source.batches(rank, world_size, failures, timer):
         if source.mining is not None:
-            for job, record in zip(batch.jobs, batch.mined, strict=True):
-                mined.append((position[(job.key, job.entry.route_id)], json.dumps(record)))
             with timer.stage("write_scenes"):
                 for scene in batch.scenes:
                     writer.write(scene, name=f"{rank}_{len(writer.samples):06d}")
@@ -200,30 +206,18 @@ def run_rank(
             batch.settings | {"run": run},
             timer,
         )
-        for job, row, sidecar in zip(batch.jobs, rows, sidecars, strict=True):
+        for job, row in zip(batch.jobs, rows, strict=True):
             row["passed"] = passes(row, rules.of(job.group))
             row["group"] = job.key
-            order = position[(job.key, job.entry.route_id)]
-            digest = json.dumps(sidecar, default=float) if len(sidecar) > 1 else None
-            lines.append((order, json.dumps(row, default=float), digest))
-    lines.sort(key=lambda line: line[0])
-    write_text_atomic(
-        output_dir / f"segments_{rank}.jsonl", "".join(f"{row}\n" for _, row, _ in lines)
-    )
-    write_text_atomic(
-        output_dir / f"tdigests_{rank}.jsonl",
-        "".join(f"{digest}\n" for _, _, digest in lines if digest is not None),
-    )
-    write_csv_atomic(output_dir / f"failures_{rank}.csv", ["route", "error"], failures)
-    if source.mining is None:
-        (output_dir / f"mined_{rank}.jsonl").unlink(missing_ok=True)
-    else:
-        mined.sort(key=lambda line: line[0])
-        write_text_atomic(
-            output_dir / f"mined_{rank}.jsonl", "".join(f"{record}\n" for _, record in mined)
-        )
-        if source.mining.label is not None:
-            writer.finish()
+        _append_lines(segments, rows)
+        _append_lines(tdigests, (side for side in sidecars if len(side) > 1))
+        if source.mining is not None:
+            _append_lines(mined, batch.mined)
+        write_csv_atomic(failures_file, ["route", "error"], failures)
+    # A batch whose rows all fail is not yielded, so its failures are written here.
+    write_csv_atomic(failures_file, ["route", "error"], failures)
+    if source.mining is not None and source.mining.label is not None:
+        writer.finish()
     write_rank_record(
         output_dir / f"rank_{rank}.json",
         RankInfo(rank, world_size),
@@ -240,9 +234,13 @@ def _check_rank(
     rank_rows: list[dict],
     rank_sidecars: list[dict],
     rank_failures: list[list[str]],
+    rank_mined: list[dict] | None,
     routes: Sequence[Sequence[str]],
 ) -> None:
-    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes."""
+    """Refuse a rank whose rows, digests and failures are not exactly its assigned routes.
+
+    With mining, every row also has its mining record.
+    """
     identities = [(row["group"], row["route"]) for row in rank_rows]
     assigned = {(group, route) for group, route in routes}
     failed = {route for route, _ in rank_failures}
@@ -255,6 +253,8 @@ def _check_rank(
         raise ValueError("digest identities do not match segment rows")
     if len(identities) + len(failed) != len(assigned):
         raise ValueError("a rank's rows and failures are not exactly its assigned routes")
+    if rank_mined is not None and [m["route"] for m in rank_mined] != [r for _, r in identities]:
+        raise ValueError("a rank's mining records do not match its segment rows")
     validate_clearance_digests(rank_rows, rank_sidecars)
 
 
@@ -309,15 +309,15 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
     mined: list[dict] = []
     traces: list[Path] = []
     for rank, directory in enumerate(rank_dirs):
-        if mines:
-            mined += _read_lines(directory / f"mined_{rank}.jsonl")
+        rank_mined = _read_lines(directory / f"mined_{rank}.jsonl") if mines else None
         rank_rows = _read_lines(directory / f"segments_{rank}.jsonl")
         rank_sidecars = _read_lines(directory / f"tdigests_{rank}.jsonl")
         rank_failures = [
             [row["route"], row["error"]]
             for row in read_csv_rows(directory / f"failures_{rank}.csv")
         ]
-        _check_rank(rank_rows, rank_sidecars, rank_failures, records[rank]["routes"])
+        _check_rank(rank_rows, rank_sidecars, rank_failures, rank_mined, records[rank]["routes"])
+        mined += rank_mined or []
         rows += rank_rows
         sidecars += rank_sidecars
         failures += rank_failures
@@ -325,6 +325,11 @@ def merge_ranks(rank_dirs: Sequence[Path], output_dir: Path) -> dict:
             traces.append(directory / "rollouts")
     if len({(row["group"], row["route"]) for row in rows}) != len(rows):
         raise ValueError("cannot merge duplicate rollout identities")
+    # A rank's lines are in the order of its batches; the report has them in the order it was given.
+    routes = [route for record in records for _, route in record["routes"]]
+    order = {route: index for index, route in enumerate(routes)}
+    for lines in (rows, sidecars, mined):
+        lines.sort(key=lambda line: order[line["route"]])
     # Everything that can still refuse the ranks runs before anything is published.
     summary = _pooled_summary(rows, sidecars, len(failures), records)
     if mines:
@@ -431,6 +436,13 @@ def _merge_mined_scenes(
     for sample in samples:
         writer.include_written_sample(*sample)
     writer.finish()
+
+
+def _append_lines(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+    """Append ``records`` to a JSON-lines file."""
+    text = "".join(json.dumps(record, default=float) + "\n" for record in records)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(text)
 
 
 def _read_lines(path: Path) -> list[dict]:
