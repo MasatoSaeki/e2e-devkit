@@ -274,6 +274,19 @@ def test_ttc_projects_physical_time_on_non_default_grid(interval):
     assert value.item() == 0
 
 
+def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
+    from e2e_devkit.evaluation.evaluators.proposal_score.evaluator import ProposalScoreEvaluator
+
+    scene = scene_with_native_map()
+    scorer = ProposalScoreEvaluator(
+        T4NavSimScorerConfig(version="v1", metric_names=["drivable_area_compliance"], device="cpu")
+    )
+    assert scorer.config.interval_s == 0.1
+    assert scorer.config.horizon_s == 4.0
+    with pytest.raises(ValueError, match="interval.*Scene"):
+        scorer.scorer.score(plan(0.2, 20), scene)
+
+
 @pytest.mark.parametrize(
     "offset_m, expected",
     [
@@ -305,19 +318,6 @@ def test_ego_progress_of_a_drive_along_itself_is_full_where_no_vehicle_can_follo
     plan = plan_of(poses)
     values = T4NavSimScorer(config).score(plan, scene, human_plan=plan).values
     assert values["ego_progress"] == pytest.approx(1.0)
-
-
-def test_t4_plan_scorer_keeps_its_grid_and_rejects_other_prediction_sampling():
-    from e2e_devkit.evaluation.evaluators.proposal_score.evaluator import ProposalScoreEvaluator
-
-    scene = scene_with_native_map()
-    scorer = ProposalScoreEvaluator(
-        T4NavSimScorerConfig(version="v1", metric_names=["drivable_area_compliance"], device="cpu")
-    )
-    assert scorer.config.interval_s == 0.1
-    assert scorer.config.horizon_s == 4.0
-    with pytest.raises(ValueError, match="interval.*Scene"):
-        scorer.scorer.score(plan(0.2, 20), scene)
 
 
 @pytest.mark.parametrize("offset_row", [None, "history", "current"])
