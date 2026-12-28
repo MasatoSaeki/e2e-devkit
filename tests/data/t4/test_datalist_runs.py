@@ -18,6 +18,7 @@ must survive it exactly, and neither fails loudly if it does not:
 from __future__ import annotations
 
 import json
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -644,8 +645,13 @@ def test_expanding_runs_gives_every_centre_of_every_run_in_order():
     low, high = -(2**31), 2**31 - 1
     ends = [[0, high, high + 1, 1], [0, low, high, 2**31]]
     assert expand_runs(ends)[1].tolist() == [high, low, 0]
+    # It is refused before its million rows are allocated.
+    tracemalloc.start()
     with pytest.raises(OverflowError):
-        expand_runs([[0, high, high + 2, 1]])
+        expand_runs([[0, high - 1_000_000, high + 2, 1]])
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 1_000_000
 
 
 def test_iterating_rows_crosses_its_blocks_in_order():

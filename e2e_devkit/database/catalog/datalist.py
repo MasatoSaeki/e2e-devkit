@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from pathlib import Path
@@ -242,20 +243,26 @@ def build_catalog_data_list(
     return AnchorDataList.from_dataset(dataset_index, rows, manifest=manifest)
 
 
+#: Scenes handed to a worker at a time.
+_SCENES_PER_TASK = 4
+
+
 def _selections(
     work: list[tuple], select: Callable[[tuple], tuple], workers: int, max_scenes: int | None
 ) -> Iterator[tuple[tuple, tuple]]:
     """Each scene's selection, in order. With ``max_scenes`` the scenes are read in
     batches, so a sampling build stops reading once it has its scenes."""
-    workers = min(workers, len(work))  # one scene is read here, without a pool
+    # One task is run here, without a pool.
+    workers = min(workers, math.ceil(len(work) / _SCENES_PER_TASK))
     if workers <= 1:
         yield from ((item, select(item)) for item in work)
         return
-    batch = len(work) if max_scenes is None else 4 * workers
+    batch = len(work) if max_scenes is None else _SCENES_PER_TASK * workers
     with process_pool(workers) as pool:
         for start in range(0, len(work), batch):
             chunk = work[start : start + batch]
-            yield from zip(chunk, pool.map(select, chunk, chunksize=4), strict=True)
+            results = pool.map(select, chunk, chunksize=_SCENES_PER_TASK)
+            yield from zip(chunk, results, strict=True)
 
 
 def _gather(
