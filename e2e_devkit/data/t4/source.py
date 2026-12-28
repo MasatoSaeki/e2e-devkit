@@ -421,7 +421,7 @@ class SceneSource:
     # -- stored windows -------------------------------------------------------
 
     def _stored_sample(self, index: int) -> StoredScene:
-        """Open an indexed window or range and verify its map reference and stored anchor."""
+        """Open an indexed window or range and verify its stored anchor."""
         row = self._samples[index]
         stored = StoredScene(
             self._root / row["path"],
@@ -432,8 +432,6 @@ class SceneSource:
             map_files=(self._root, self._maps),
             validate=self.validate,
         )
-        if stored.map_sha256 != row.get("map_id"):
-            raise ValueError("Scene map reference differs from index")
         if int(stored.times_ns[stored.current_index]) != row["anchor_time_ns"]:
             raise ValueError("Scene anchor differs from index")
         return stored

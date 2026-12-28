@@ -29,7 +29,12 @@ from .index import (
     validate_grid,
     validate_profile,
 )
-from .recording import RecordingManifest, SensorResources, write_recording
+from .recording import (
+    RecordingManifest,
+    SensorResources,
+    is_dataset_relative,
+    write_recording,
+)
 
 if TYPE_CHECKING:
     from .stored import StoredScene
@@ -119,8 +124,7 @@ class SceneDatasetWriter:
         relative = Path(path) if path is not None else Path("scenes") / f"{name}.pb"
         target = self.storage_root / relative
         if path is not None and (
-            relative.is_absolute()
-            or ".." in relative.parts
+            not is_dataset_relative(relative)
             or relative.suffix != ".pb"
             or relative.parts[0] == "maps"
             or not target.resolve().is_relative_to(self.storage_root.resolve())
