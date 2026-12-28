@@ -16,7 +16,7 @@ class StageTimer:
     """Every duration of each named span, timed only when `enabled`.
 
     `device`'s CUDA work is synchronised at each span's start and end, so a span holds the GPU work
-    it launched. `clock` returns seconds.
+    it launched, except when it raises: then nothing waits for that work. `clock` returns seconds.
     """
 
     def __init__(

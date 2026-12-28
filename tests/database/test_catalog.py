@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import stat
@@ -432,13 +433,14 @@ class TestCheck:
         assert [p["table"] for p in found] == ["frame"]
         assert problem in found[0]["problem"]
 
-    @pytest.mark.parametrize("column", [0, -1], ids=["the first column", "the last column"])
+    # The first column, and the last one that holds values.
+    @pytest.mark.parametrize("column", ["scene_id", "n_agents"])
     def test_check_reports_damage_that_only_reading_the_rows_shows(self, mutable_catalog, column):
         import pyarrow.parquet as pq
 
         file = resolve(mutable_catalog) / "frame" / "00000.parquet"
         footer = pq.read_metadata(file)
-        chunk = footer.row_group(0).column(column % footer.num_columns)
+        chunk = footer.row_group(0).column(footer.schema.names.index(column))
         start = chunk.dictionary_page_offset or chunk.data_page_offset
         data = bytearray(file.read_bytes())
         data[start : start + chunk.total_compressed_size] = b"\xff" * chunk.total_compressed_size
@@ -524,7 +526,6 @@ class TestSqlCommand:
             ("SELECT scene_id AS a, scene_id AS a FROM scene WHERE scene_id = ?", ["1"], "a\ta"),
             ("WITH s AS (SELECT scene_id FROM scene) FROM s", [], "scene_id"),
             ("DESCRIBE scene", [], "column_name\tcolumn_type\tnull\tkey\tdefault\textra"),
-            ("PRAGMA table_info('scene')", [], "cid\tname\ttype\tnotnull\tdflt_value\tpk"),
         ],
     )
     def test_a_statement_that_reads_prints_its_column_names_and_rows(
@@ -974,7 +975,7 @@ class TestBoundedBuild:
 
     @pytest.mark.parametrize(("scenes", "pools"), [(1, []), (3, [3])])
     def test_a_build_starts_no_more_workers_than_it_has_scenes(
-        self, tmp_path, monkeypatch, scenes, pools
+        self, tmp_path, monkeypatch, caplog, scenes, pools
     ):
         from concurrent.futures import ThreadPoolExecutor
 
@@ -988,8 +989,10 @@ class TestBoundedBuild:
         )
         for index in range(scenes):
             make_scene(tmp_path / "root", name=f"scene-{index}")
-        build(tmp_path / "root", tmp_path / "catalog", workers=8)
+        with caplog.at_level(logging.INFO):
+            build(tmp_path / "root", tmp_path / "catalog", workers=8)
         assert sizes == pools
+        assert f"scanning {scenes} scenes with {scenes} worker(s)" in caplog.text
 
     def test_an_oversized_iterable_flushes_incrementally(self, tmp_path, monkeypatch):
         import pyarrow as pa

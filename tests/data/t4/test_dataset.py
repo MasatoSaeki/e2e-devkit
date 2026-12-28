@@ -677,8 +677,11 @@ def test_span_list_lengths_and_reference_reads(tmp_path, lengths):
         RangeDataList.load(path)
 
 
+@pytest.mark.parametrize(
+    ("key", "what"), [("path", "Scene path"), ("scene_manifest", "scene_manifest")]
+)
 @pytest.mark.parametrize("path", ["/tmp/escape.pb", "../escape.pb", "a\\..\\escape.pb"])
-def test_an_index_row_cannot_name_a_path_outside_its_dataset(tmp_path, path):
+def test_an_index_row_cannot_name_a_path_outside_its_dataset(tmp_path, path, key, what):
     from e2e_devkit.data.t4.index import RangeIndex
 
     writer = SceneDatasetWriter(tmp_path, profile={"mode": "range", "grid": {"interval_ns": 10}})
@@ -686,9 +689,9 @@ def test_an_index_row_cannot_name_a_path_outside_its_dataset(tmp_path, path):
     writer.finish()
     index = tmp_path / "index.json"
     content = json.loads(index.read_text())
-    content["samples"][0]["path"] = path
+    content["samples"][0][key] = path
     index.write_text(json.dumps(content))
-    with pytest.raises(ValueError, match="Scene path must be dataset-relative"):
+    with pytest.raises(ValueError, match=f"{what} must be dataset-relative"):
         RangeIndex(index)
 
 

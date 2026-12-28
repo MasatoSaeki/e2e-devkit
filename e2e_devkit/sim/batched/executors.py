@@ -16,7 +16,12 @@ from e2e_devkit.common.errors import check_arguments
 from e2e_devkit.common.extras import require_extra
 from e2e_devkit.common.parallel import usable_cpus
 from e2e_devkit.common.timestamps import s_to_ns
-from e2e_devkit.common.validation import require_float, require_mapping, require_text
+from e2e_devkit.common.validation import (
+    require_float,
+    require_int,
+    require_mapping,
+    require_text,
+)
 from e2e_devkit.geometry.angles import cos_sin_to_yaw, turn, yaw_to_cos_sin
 from e2e_devkit.geometry.transforms import pose_to_local, rotate
 from e2e_devkit.sim.batched.longitudinal import AutowareLongitudinal
@@ -120,6 +125,10 @@ class PlacedTrackingExecutor:
 
     This is a regime of this executor and of `PurePursuitExecutor`, not the devkit's `STANDSTILL_MPS`.
     """
+
+    def __post_init__(self) -> None:
+        require_int(self.half_window, "half_window", minimum=1)
+        require_float(self.slow_mps, "slow_mps", minimum=0.0)
 
     def prepare(self, plan: torch.Tensor, dt: float) -> torch.Tensor:
         """Return the new world plans `(R, N, 4)` unchanged."""
@@ -278,6 +287,12 @@ class PurePursuitExecutor:
         """Start with no row running; `vehicle` `(B, 5)` holds the egos' `EgoShape` values."""
         if longitudinal not in ("first_step", "autoware"):
             raise ValueError(f"longitudinal must be first_step or autoware, got {longitudinal!r}")
+        if lookahead_s is not None:
+            require_float(lookahead_s, "lookahead_s", minimum=0.0)
+        require_float(steer_lag_s, "steer_lag_s", minimum=0.0)
+        require_float(steer_delay_s, "steer_delay_s", minimum=0.0)
+        require_float(accel_lag_s, "accel_lag_s", minimum=0.0)
+        require_float(controller_speed_lag_s, "controller_speed_lag_s", minimum=0.0)
         self.vehicle = vehicle.clone().to(device="cpu", dtype=torch.float64)
         self.lookahead_s, self.steer_lag_s, self.steer_delay_s = (
             lookahead_s,
@@ -638,6 +653,8 @@ class ExecutorSpec:
         if self.name not in EXECUTORS:
             raise ValueError(f"unknown executor {self.name!r}; expected one of {sorted(EXECUTORS)}")
         check_arguments(EXECUTORS[self.name], self._arguments(None), f"executor {self.name!r}")
+        if self.name != "autoware_control":  # that one is built from its files, by its binding
+            self(torch.empty(0, 5))  # refuses a parameter's wrong value before any batch
 
     @property
     def history_frames(self) -> int:

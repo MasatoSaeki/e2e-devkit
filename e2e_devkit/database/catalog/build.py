@@ -245,6 +245,7 @@ def build(
             f"no scene (a directory holding t4scene/manifest.json) under {root}"
             + (" with" + " and".join(given) if given else "")
         )
+    workers = min(workers, len(scene_dirs))  # one scene is scanned here, without a pool
     logger.info("scanning %d scenes with %d worker(s)", len(scene_dirs), workers)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +267,7 @@ def build(
             _scan_all(
                 scene_dirs,
                 root,
-                workers=min(workers, len(scene_dirs)),  # one scene is scanned here, without a pool
+                workers=workers,
                 with_sync=with_sync,
                 boxes=boxes,
             )

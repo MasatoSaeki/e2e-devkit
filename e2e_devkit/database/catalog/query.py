@@ -371,9 +371,11 @@ class Catalog:
         """Verify the published files are readable, complete and internally consistent.
 
         It reads every column of every file, because DuckDB opens a file by its footer alone:
-        bytes that do not decode are reported, a changed value that still decodes is not. It also
-        checks that every table holds the rows the manifest records, that every scene a child row
-        names exists, and that the index the data lists bind is there.
+        bytes that do not decode are reported, a changed value that still decodes is not. DuckDB 2
+        takes a column of only nulls from the file's statistics, here and in every other query, so
+        damage there is not seen. It also checks that every table holds the rows the manifest
+        records, that every scene a child row names exists, and that the index the data lists bind
+        is there.
         """
 
         problems = []

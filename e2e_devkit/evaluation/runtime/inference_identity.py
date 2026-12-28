@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from e2e_devkit.common.artifact_io import directory_sha256, file_sha256, json_value
-from e2e_devkit.common.errors import refusing
+from e2e_devkit.common.errors import DevkitError, refusing
 from e2e_devkit.common.validation import (
     require_int,
     require_mapping,
@@ -41,15 +41,15 @@ def inference_identity(
             path = require_path_text(item, f"artifact {require_text(name, 'artifact name')}")
             digest = directory_sha256 if Path(path).is_dir() else file_sha256
             artifacts[name] = {"sha256": digest(path)}
-    return json_value(
-        {
-            "driver": {key: value for key, value in driver.items() if key != "identity"},
-            "model_revision": revision,
-            "artifacts": artifacts,
-            "preprocessing": declared.get("preprocessing"),
-            "sampling": sampling,
-            "source": source,
-        },
-        what="inference identity",
-        require_finite=True,
-    )
+    identity = {
+        "driver": {key: value for key, value in driver.items() if key != "identity"},
+        "model_revision": revision,
+        "artifacts": artifacts,
+        "preprocessing": declared.get("preprocessing"),
+        "sampling": sampling,
+        "source": source,
+    }
+    try:
+        return json_value(identity, what="inference identity", require_finite=True)
+    except (TypeError, ValueError) as error:  # all of it is from the config, as an unquoted date
+        raise DevkitError(str(error)) from error
