@@ -184,7 +184,9 @@ inference, then scores the retained Scenes. Set `recording: portable` or
 `recording: reference` to [save a run for independent scoring](evaluation-runs.md).
 The default skips recording. An existing [plan directory](#score-stored-plans)
 can also supply predictions. A failed case remains an individual
-scoring error; other cases can still be scored.
+scoring error; other cases can still be scored. The command then finishes the report, logs which
+evaluators lost cases and exits with code 1. A rank started with `--rank`/`--world-size` leaves
+that to the merge.
 
 `case_policy` optionally delegates evaluator selection and output naming to the calling
 application, `span_policy` the span each sample is judged over from its anchor time, and
@@ -311,7 +313,10 @@ Case records are authoritative and contain failures as well as successes.
 Detail files are successful evaluator outputs, not the denominator of the run.
 Summaries expose expected/completed/error/pass/fail/unjudged counts, evaluator
 aggregates and caller-defined groups. Group denominators
-are independent because tags can overlap.
+are independent because tags can overlap. `evaluator_counts` gives, for every configured
+evaluator, how many of its cases it `scored`, failed on (`errors`) or got no Scene or valid plan
+for (`unavailable`), as `summary` does in the report of `t4e2e evaluate`. An evaluator without any
+scored case is named only there.
 
 ## Parallel execution
 
@@ -594,7 +599,8 @@ neighbours observed within the span by their own clocks (rows up to the timestam
 tolerance past it are read for that), and projects or checks nothing observed after it;
 the clocks of those later rows are not checked against the tolerance either. It reports
 the span as the time judged, however many rows were observed within it, and a span with
-no row observed within it is unmeasured (`status_code` 2).
+no row observed within it is unmeasured (`status_code` 2). An unmeasured case, with or without
+a span, has no verdict: its `success_rate_percent` is null and it is left out of that mean.
 Whether the Scene records any neighbour is asked of its whole recorded future, so a
 neighbour seen only after the span leaves the span unmeasured (`status_code` 2)
 whatever the horizon setting. It is recorded in the case metadata; `None` keeps each
