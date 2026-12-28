@@ -3,8 +3,9 @@
 The two versions share every component metric, every backend and the vendored
 formula module; ``v1`` even reports ``driving_direction_compliance``,
 ``traffic_light_compliance`` and ``lane_keeping`` -- it just does not aggregate
-them.  Four things actually differ: the aggregation partition, extended
-comfort, the human-penalty default, and how ``history_comfort`` is reduced.
+them.  Five things actually differ: the aggregation partition, extended
+comfort, the human-penalty default, how ``history_comfort`` is computed, and
+the poses that time to collision projects from.
 
 Before this file only v2 was ever computed.  ``version="v1"`` appeared in the
 suite three times and every one of them checked a string: that the config
@@ -21,6 +22,7 @@ import numpy as np
 import pytest
 import torch
 from t4scene import PlanningOutput
+from t4scene.data.ego import planar_pose_3d
 from t4scene.data.objects import BoxObjects, Objects, ObjectSequence
 from t4scene.data.traffic_light import SignalState, TrafficLightSequence
 from t4scene.taxonomy import PerceptionLabelV1
@@ -147,9 +149,14 @@ def _plan(scene, lateral_offset_m: float = 0.0) -> PlanningOutput:
 
 
 def _scene_ending_behind_a_car():
-    """A green light, and a human at 5 m/s who is 2 m behind a standing car at the end of the scored horizon: no contact, but a time to collision under the bound."""
+    """A green light, and a human at 5 m/s who brakes to a stop just behind a standing car: no contact, but a time to collision under the bound."""
     scene = scene_with_native_map()
     rows = len(scene.timestamps_ns)
+    times = (np.arange(rows) - scene.current_index) * 0.1
+    braking = np.clip(times - 2.4, 0, 5 / 3.5)
+    poses = scene.ego.poses.copy()
+    poses[:, 0] = 5 * np.minimum(times, 2.4) + 5 * braking - 3.5 / 2 * braking**2
+    scene.ego.poses_3d = planar_pose_3d(poses)
     # Green, or the filter would also cancel the red light that this human runs.
     light = int(scene.traffic_lights.at(0).group_ids[0])
     scene.traffic_lights = TrafficLightSequence.from_frames(
@@ -158,7 +165,7 @@ def _scene_ending_behind_a_car():
     ego_front = _plan(scene).poses[0][-1][0] + scene.ego.shape.base_link_to_front
     car = Objects(
         boxes=BoxObjects(
-            positions=np.array([[ego_front + 2.0 + 4.0 / 2, 0.0, 0.0]]),
+            positions=np.array([[ego_front + 0.4 + 4.0 / 2, 0.0, 0.0]]),
             dimensions=np.array([[2.0, 4.0, 1.5]]),
             headings=np.zeros(1),
             velocities=np.zeros((1, 2)),
@@ -242,14 +249,15 @@ class TestVersionsOnARealWindow:
         assert result.values["drivable_area_compliance"] == pytest.approx(1.0)
 
     def test_the_versions_share_the_components_once_the_filter_is_held_fixed(self, scene):
-        """The component metrics are one implementation; two things move them.
+        """The component metrics are one implementation; three things move them.
 
         A version flag inside a metric would be a leak, so this pins that there
-        is none -- but only after neutralising the two differences that are
+        is none -- but only after neutralising the three differences that are
         deliberate: v2's human-penalty filter, which rewrites component values
-        rather than the aggregation, and ``history_comfort``, which v1 reduces
-        over the plan alone.  With the filter off on both, every remaining
-        component must match exactly.
+        rather than the aggregation, ``history_comfort``, which v1 reduces
+        over the plan alone, and ``time_to_collision_within_bound``, which v2
+        projects only to the horizon.  With the filter off on both, every
+        remaining component must match exactly.
         """
         plan = _plan(scene)
         v1 = T4NavSimScorer(T4NavSimScorerConfig(version="v1", device="cpu")).score(plan, scene)
@@ -257,7 +265,8 @@ class TestVersionsOnARealWindow:
             T4NavSimScorerConfig(version="v2", device="cpu", human_penalty_filter=False)
         ).score(plan, scene)
 
-        shared = (set(v1.values) & set(v2.values)) - {"score", "history_comfort"}
+        moved = {"score", "history_comfort", "time_to_collision_within_bound"}
+        shared = (set(v1.values) & set(v2.values)) - moved
         assert shared, "the versions should share the component metrics"
         for name in sorted(shared):
             assert v1.values[name] == pytest.approx(v2.values[name]), name
@@ -292,3 +301,23 @@ def test_the_cpu_and_gpu_backends_agree_on_a_real_window(scene, version):
     assert set(cpu.values) == set(gpu.values)
     for name in sorted(cpu.values):
         assert cpu.values[name] == pytest.approx(gpu.values[name], abs=1e-6), name
+
+
+def test_a_short_hard_launch_is_comfortable_in_v1_and_not_in_v2():
+    """1.2 s at 4 m/s2: v1.1 smooths it over the whole plan, v2 over 8 rows."""
+    scene = scene_with_native_map()
+    acceleration = np.zeros(40)
+    acceleration[15:27] = 4.0
+    x = np.cumsum(5.0 + np.cumsum(acceleration) * 0.1) * 0.1
+    plan = plan_of(np.column_stack([x, np.zeros((40, 2))]))
+
+    def comfort(version):
+        config = T4NavSimScorerConfig(
+            version=version,
+            device="cpu",
+            metric_names=["history_comfort"],
+            human_penalty_filter=False,
+        )
+        return T4NavSimScorer(config).score(plan, scene).values["history_comfort"]
+
+    assert (comfort("v1"), comfort("v2")) == (1.0, 0.0)

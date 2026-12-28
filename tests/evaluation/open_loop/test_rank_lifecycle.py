@@ -57,23 +57,70 @@ def build_policy():
 
 
 def run_cli(path, *arguments):
-    assert main(["evaluate-scene-open-loop", str(path), *arguments]) == 0
+    """Run the command over `RankSource`, three of whose cases fail."""
+    assert main(["evaluate-scene-open-loop", str(path), *arguments]) == 1
+
+
+def recorded_job(output, times=(0,), driver="Driver"):
+    """A job that scores and records one generated Scene per time."""
+    from e2e_devkit.evaluation.open_loop.config import SceneOpenLoopConfig
+
+    module = "tests.fixtures.open_loop"
+    return SceneOpenLoopConfig(
+        source={"factory": f"{module}:Source", "kwargs": {"times": list(times)}},
+        driver={"factory": f"{module}:{driver}"},
+        evaluators={"error": {"type": "prediction_error", "horizon_s": 4.0}},
+        recording="portable",
+        output=str(output),
+        visualize="none",
+        device="cpu",
+    )
+
+
+def test_a_recording_is_kept_and_an_empty_one_does_not_block_the_next_run(tmp_path):
+    from e2e_devkit.evaluation.open_loop import job
+
+    with pytest.raises(AttributeError, match="Missing"):
+        job.run(recorded_job(tmp_path, driver="Missing"))
+    # The failed run recorded nothing. This one stops at its second case.
+    with pytest.raises(ValueError, match="duplicate case"):
+        job.run(recorded_job(tmp_path, times=(0, 0)))
+    recorded = sorted(tmp_path.glob("rank-0/recording/cases/0/*"))
+    assert recorded
+    with pytest.raises(FileExistsError, match="contains a recording. Choose a fresh"):
+        job.run(recorded_job(tmp_path))
+    assert sorted(tmp_path.glob("rank-0/recording/cases/0/*")) == recorded
+
+
+def test_a_failure_in_the_first_case_does_not_block_the_next_run(tmp_path, monkeypatch):
+    from e2e_devkit.evaluation.open_loop import job
+    from e2e_devkit.evaluation.recording import EvaluationRunWriter
+
+    def disk_full(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EvaluationRunWriter, "_write_files", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            job.run(recorded_job(tmp_path))
+    job.run(recorded_job(tmp_path))
+    assert (tmp_path / "rank-0/recording/run.json").is_file()
+
+
+def test_the_ranks_of_one_recorded_run_do_not_refuse_each_other(tmp_path):
+    from e2e_devkit.evaluation.open_loop import job
+
+    config = replace(recorded_job(tmp_path, times=(0, 1)), world_size=2)
+    for rank in range(2):
+        job.run(replace(config, rank=rank))
+    assert job.merge(config)["completed"] == 2
 
 
 def test_recorded_rank_cannot_be_replaced_by_a_new_report(tmp_path):
     """A new job cannot leave an earlier run's predictions beside its own report."""
     from e2e_devkit.evaluation.open_loop import job
-    from e2e_devkit.evaluation.open_loop.config import SceneOpenLoopConfig
 
-    config = SceneOpenLoopConfig(
-        source={"factory": "tests.fixtures.open_loop:Source", "kwargs": {"times": [0]}},
-        driver={"factory": "tests.fixtures.open_loop:Driver"},
-        evaluators={"error": {"type": "prediction_error", "horizon_s": 4.0}},
-        recording="portable",
-        output=str(tmp_path),
-        visualize="none",
-        device="cpu",
-    )
+    config = recorded_job(tmp_path)
     job.run(config)
     job.merge(config)
     rank = tmp_path / "rank-0"
@@ -89,7 +136,9 @@ def test_recorded_rank_cannot_be_replaced_by_a_new_report(tmp_path):
 
 
 @pytest.mark.parametrize("sensor,history", [("cameras", 3), ("lidar", 7)])
-def test_inference_reload_unequal_merge_and_reports_keep_case_evidence(tmp_path, sensor, history):
+def test_inference_reload_unequal_merge_and_reports_keep_case_evidence(
+    tmp_path, caplog, sensor, history
+):
     module = "tests.evaluation.open_loop.test_rank_lifecycle"
     output = tmp_path / "run"
     config = {
@@ -110,10 +159,17 @@ def test_inference_reload_unequal_merge_and_reports_keep_case_evidence(tmp_path,
     path = tmp_path / "evaluation.yaml"
     path.write_text(yaml.safe_dump(config))
     run_cli(path, "--output-dir", str(output))
+    assert "3 of 7 cases failed" in caplog.text
+    assert "missing_future: 0 scored, 1 errors, 0 unavailable" in caplog.text
     run_cli(path, "--output-dir", str(output), "--action", "merge")
     baseline = json.loads((output / "report.json").read_text())
     assert baseline["expected"] == baseline["completed"] == 7
     assert baseline["errors"] == 3
+    # The failed evaluator has no aggregate; the counts still name it.
+    assert baseline["evaluator_counts"] == {
+        "error": {"scored": 5, "errors": 0, "unavailable": 2},
+        "missing_future": {"scored": 0, "errors": 1, "unavailable": 0},
+    }
     assert baseline["group_counts"]["cohort:all"] == baseline["group_counts"]["all"]
     stats = baseline["groups"]["all"]["error"]["ade_m"]
     assert stats["count"] == 5
