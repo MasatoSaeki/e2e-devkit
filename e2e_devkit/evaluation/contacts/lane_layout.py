@@ -52,7 +52,7 @@ class _MapLanes:
 
     `ids` are the lane IDs; `polygons` their polygons by ID, and `array` the same in the order of
     `ids`; `index` a spatial index of them; `successors` and `predecessors` the lanes that follow
-    and precede each.
+    and precede each; `chains` the lanes through each lanelet asked for so far (``LaneLayout.chains``).
     """
 
     ids: tuple[int, ...]
@@ -61,6 +61,7 @@ class _MapLanes:
     index: shapely.STRtree
     successors: dict[int, list[int]]
     predecessors: dict[int, list[int]]
+    chains: dict[int, list[Polygon]]
 
 
 @per_map
@@ -69,6 +70,7 @@ def _map_lanes(data: MapData) -> _MapLanes:
     ids = tuple(queries.lane_ids)
     array = np.empty(len(ids), dtype=object)
     array[:] = queries.lane_polygons
+    shapely.prepare(array)
     successors = lane_successors(data)
     predecessors: dict[int, list[int]] = {i: [] for i in ids}
     for lane_id, following in successors.items():
@@ -81,6 +83,7 @@ def _map_lanes(data: MapData) -> _MapLanes:
         shapely.STRtree(array),
         successors,
         predecessors,
+        {},
     )
 
 
@@ -107,7 +110,7 @@ class LaneLayout:
             lanes.predecessors,
         )
         self._scene_map = scene.map
-        self._chains: dict[int, list[Polygon]] = {}
+        self._chains = lanes.chains
         self._centerlines: dict[int, LineString] = {}
         self._widened: dict[tuple[int, float], list[Polygon]] = {}
         self._narrowed: dict[tuple[int, float], Polygon] = {}
@@ -125,11 +128,13 @@ class LaneLayout:
     def chains(self, lane_id: int) -> list[Polygon]:
         """Every lane through lanelet lane_id, as one polygon each."""
         if lane_id not in self._chains:
-            self._chains[lane_id] = [
+            chains = [
                 shapely.union_all([self.polygons[i] for i in {lane_id, *before, *after}])
                 for before in self._paths(lane_id, self.predecessors)
                 for after in self._paths(lane_id, self.successors)
             ]
+            shapely.prepare(chains)
+            self._chains[lane_id] = chains
         return self._chains[lane_id]
 
     def native_points(self, xy: npt.ArrayLike) -> npt.NDArray[np.float64]:
@@ -162,20 +167,25 @@ class LaneLayout:
         drivable = self.queries.drivable
         points = shapely.points(native)
         off_road = ~shapely.covers(drivable, points).all(axis=1)
-        straddles = np.zeros(len(native), dtype=bool)
         if not self.ids:
-            return straddles, off_road
+            return np.zeros(len(native), dtype=bool), off_road
         # Every (tick, lane) whose bounds meet the box, and of those the lanes holding a corner.
         ticks, lanes = self.index.query(shapely.polygons(native))
         held = shapely.covers(self._polygons[lanes][:, None], points[ticks]).any(axis=1)
         ticks, lanes = ticks[held], lanes[held]
-        for tick in np.flatnonzero(np.bincount(ticks, minlength=len(native)) > 1):
-            touched = [self.ids[i] for i in lanes[ticks == tick]]
-            straddles[tick] = not any(
-                shapely.covers(chain, points[tick]).all()
-                for lane_id in touched
-                for chain in self.chains(lane_id)
-            )
+        straddles = np.bincount(ticks, minlength=len(native)) > 1
+        # Every lane through a lanelet such a box is on, in one call: a lane holding it whole clears it.
+        pairs = [
+            (tick, chain)
+            for tick, lane in zip(ticks.tolist(), lanes.tolist(), strict=True)
+            if straddles[tick]
+            for chain in self.chains(self.ids[lane])
+        ]
+        if pairs:
+            boxes = np.array([tick for tick, _ in pairs])
+            chains = np.array([chain for _, chain in pairs], dtype=object)
+            whole = shapely.covers(chains[:, None], points[boxes]).all(axis=1)
+            straddles[boxes[whole]] = False
         return straddles, off_road
 
     def same_way(
