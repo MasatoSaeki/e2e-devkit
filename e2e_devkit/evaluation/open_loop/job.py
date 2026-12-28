@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -15,7 +14,7 @@ import torch
 from t4scene import PlanningOutput, PlanningOutputMetadata, PlanningOutputs
 from t4scene.data.array_ops import to_numpy
 
-from e2e_devkit.common.artifact_io import fingerprint, write_json_atomic
+from e2e_devkit.common.artifact_io import fingerprint, read_mapping, write_json_atomic
 from e2e_devkit.common.devices import resolve_device
 from e2e_devkit.common.errors import DevkitError
 from e2e_devkit.common.launch import (
@@ -395,10 +394,9 @@ def _changed_settings(config: SceneOpenLoopConfig, folder: Path) -> list[str]:
 
     None are known without the rank's ``config.json``.
     """
-    path = folder / "config.json"
-    if not path.is_file():
+    ran = read_mapping(folder / "config.json")
+    if not ran:
         return []
-    ran = json.loads(path.read_text(encoding="utf-8"))
     return [
         name
         for name, value in asdict(config).items()
