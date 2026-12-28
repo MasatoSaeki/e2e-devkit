@@ -321,6 +321,10 @@ Per run directory:
 | `run.json`, `rank_<rank>.json` | The run's scope and each rank's record. |
 | `rollouts/driver/<route>_0_<frames>.rollout.jsonl` | The per-tick trace. |
 
+A single-process run that could not write this report keeps its rank files (`segments_0.jsonl` and the
+others). `e2e_devkit.evaluation.closed_loop.job.merge_ranks([run], run)`, with the run directory as a
+`Path`, writes the report from them without a new rollout.
+
 The summaries pool the rollouts of both perception
 modes; split them by the rows' `perception_mode`, as the `reproducer` block (repeats, snaps) means
 different things in each mode.
