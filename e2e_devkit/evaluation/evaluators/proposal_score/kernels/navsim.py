@@ -43,7 +43,6 @@ from e2e_devkit.evaluation.evaluators.proposal_score.kernels.comfort import (
     ego_is_comfortable_torch,
     extended_comfort_torch,
 )
-from e2e_devkit.evaluation.evaluators.proposal_score.kernels.geometry import TorchPolyline
 from e2e_devkit.evaluation.evaluators.proposal_score.kernels.oracle import (
     VehicleTensors,
     WindowScene,
@@ -79,7 +78,8 @@ from e2e_devkit.evaluation.evaluators.proposal_score.window_arrays import (
 from e2e_devkit.evaluation.object_kinds import object_kinds
 from e2e_devkit.geometry.angles import yaw_to_cos_sin
 from e2e_devkit.geometry.polygons import points_in_polygons, polygons_containing
-from e2e_devkit.geometry.segments import segment_projection
+from e2e_devkit.geometry.polylines import arc_at_projection
+from e2e_devkit.geometry.segments import nearest_segment, segment_projection
 from e2e_devkit.geometry.transforms import rotate
 from e2e_devkit.maps.native import per_map
 from e2e_devkit.maps.queries import drivable_compliance, traffic_light_compliance
@@ -973,12 +973,7 @@ def _components(
     if "ego_progress" in required:
         if human_poses is None:
             raise ValueError("ego progress requires a human reference plan")
-        values["ego_progress"] = torch.stack(
-            [
-                _ego_progress(poses[index], human_poses[index], config)
-                for index in range(len(prepared))
-            ]
-        )
+        values["ego_progress"] = _ego_progress(poses, human_poses)
     if "time_to_collision_within_bound" in required:
         values["time_to_collision_within_bound"] = _component_value(components, 1)
     if "lane_keeping" in required:
@@ -1006,14 +1001,14 @@ def _component_value(components: Optional[torch.Tensor], index: int) -> torch.Te
     return components[:, index]
 
 
-def _ego_progress(poses: torch.Tensor, reference: torch.Tensor, config: Any) -> torch.Tensor:
-    line = TorchPolyline(reference[:, :2])
-    endpoints = torch.stack((poses[0, :2], poses[-1, :2]))
-    progress = line.project(endpoints)
-    raw = (progress[1] - progress[0]).clamp(min=0.0)
-    reference_end = line.project(torch.stack((reference[0, :2], reference[-1, :2])))
-    denominator = (reference_end[1] - reference_end[0]).clamp(min=0.0)
-    maximum = torch.maximum(raw, denominator)
+def _ego_progress(poses: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    """The progress `(B,)` of each plan `(B, T, 3)` along its recorded drive `(B, T, 3)`, over the longer of the two; 1 when neither is longer than the threshold."""
+    line = reference[..., :2]
+    ends = torch.cat((poses[:, [0, -1], :2], line[:, [0, -1]]), dim=1)
+    nearest, _, _ = nearest_segment(ends, line[:, :-1], line[:, 1:])
+    start, stop, line_start, line_stop = arc_at_projection(ends, line, nearest).unbind(1)
+    raw = (stop - start).clamp(min=0.0)
+    maximum = torch.maximum(raw, line_stop - line_start)
     return torch.where(
         maximum > PROGRESS_DISTANCE_THRESHOLD,
         (raw / maximum.clamp_min(1.0e-12)).clamp(0.0, 1.0),
