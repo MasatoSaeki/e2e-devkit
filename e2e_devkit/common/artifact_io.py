@@ -169,7 +169,7 @@ def published_mode(base: int = 0o664) -> int:
 
     :param base: the mode before the umask is applied.
     :return: ``base`` with the process umask masked out.
-    :raises DevkitError: on a system without Linux's ``/proc/self/status``.
+    :raises DevkitError: when Linux's ``/proc/self/status`` cannot be read.
     """
 
     # Read from the kernel: `os.umask` only reads by setting, and while it is 0 a file another
@@ -179,7 +179,7 @@ def published_mode(base: int = 0o664) -> int:
         mask = int(status.split(b"\nUmask:")[1].split()[0], 8)
     except (OSError, IndexError) as error:
         raise DevkitError(
-            "the umask is read from /proc/self/status, which this system lacks"
+            f"cannot read the umask from Linux's /proc/self/status: {error!r}"
         ) from error
     return base & ~mask
 

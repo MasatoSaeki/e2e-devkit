@@ -330,3 +330,14 @@ def test_published_mode_refuses_a_system_without_proc(monkeypatch) -> None:
     monkeypatch.setattr(Path, "read_bytes", lambda _: b"Name:\tpython\n")
     with pytest.raises(DevkitError, match="/proc/self/status"):
         published_mode()
+
+
+def test_published_mode_names_what_stopped_the_read(monkeypatch) -> None:
+    """The file is there, but the process has no file descriptor left to open it."""
+
+    def no_descriptor_left(_):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(Path, "read_bytes", no_descriptor_left)
+    with pytest.raises(DevkitError, match="/proc/self/status.*Too many open files"):
+        published_mode()

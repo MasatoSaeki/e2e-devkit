@@ -616,10 +616,8 @@ def _dense_poses(plans: Sequence[PlanningOutput], config: Any) -> np.ndarray:
     for (_, source_ns), indices in groups.items():
         if plan_horizon_ns(plans[indices[0]]) < count * interval_ns:
             raise ValueError(f"plan must cover {config.horizon_s:g}s for PDM scoring")
-        # Without the poses after the horizon: the first would enter the last interpolation with weight 0.
-        used = -(-count * interval_ns // source_ns)
         poses = torch.from_numpy(
-            np.stack([to_numpy(plans[i].poses[0])[:used] for i in indices]).astype(np.float64)
+            np.stack([to_numpy(plans[index].poses[0]) for index in indices]).astype(np.float64)
         )
         values[indices, 1:] = resample_poses(poses, source_ns, count, interval_ns).numpy()
     # NaN compares false with every threshold, so the metrics would pass it.
