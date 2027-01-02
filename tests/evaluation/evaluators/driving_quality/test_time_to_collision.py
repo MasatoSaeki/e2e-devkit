@@ -2,12 +2,16 @@
 
 import numpy as np
 import pytest
+import torch
 from t4scene.taxonomy import PerceptionLabelV1
 
 from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluatorInput
+from e2e_devkit.evaluation.contacts.contact import REAR_HEADING_DEG, from_behind
+from e2e_devkit.evaluation.contacts.road_users import scene_ego, scene_road_users
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
+from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M, boxes_intersect
 from tests.fixtures.margin import DT, RIGHT, road_user, scene
 
 
@@ -95,8 +99,16 @@ def test_a_road_user_that_runs_into_the_side_is_not_the_egos_fault():
 def test_a_stopped_car_grazed_by_the_side_is_the_egos_fault():
     ticks = np.arange(22)
     car = road_user("car", PerceptionLabelV1.CAR, 12.0, RIGHT + 1.8, ticks=ticks)
-    result = evaluate(scene(straight(ticks * 1.0), [car]))
+    executed = scene(straight(ticks * 1.0), [car])
+    result = evaluate(executed)
     assert result.metrics["score"] == 0.0
+    # Still touching, but the car is now behind the rear bumper: no contact any more.
+    ego = scene_ego(executed, torch.device("cpu"))
+    road = scene_road_users(executed, min_side_m=MIN_BOX_SIDE_M, device=torch.device("cpu"))
+    passed = from_behind(ego, road, rear_heading_deg=REAR_HEADING_DEG)[:, 0]
+    rows = (passed & boxes_intersect(ego.corners[:, None], road.corners)[:, 0]).nonzero()[:, 0]
+    assert len(rows) > 0
+    assert all(result.diagnostics["time_to_collision"]["ttc_s"][row] is None for row in rows)
 
 
 def test_a_drive_without_road_users_scores_one():
