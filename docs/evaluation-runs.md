@@ -367,6 +367,15 @@ scores tagged episodes with `score_batch`. The comparison report keeps the
 joint scene verdict, model names, track aliases and dropped observations. Pair `lane_goal` with `margin`. Use `t4e2e evaluate` to score a saved run
 with plan or drive metrics such as `road_user_contact`.
 
+## Debug graphs and videos
+
+`t4e2e evaluate --debug-images` also writes, for every scored case,
+`debug/<case>/<evaluator>.png` (time-series graphs) and `.json` (the metrics and series). Adding
+`--debug-videos` writes `<evaluator>.mp4`, the bird's eye of every row of the executed drive in
+real time; it needs `ffmpeg` and takes far longer than scoring. `speed_limit` and
+`time_to_collision` draw them; other evaluator types write nothing. A `time_to_collision` video
+outlines in red the road user of each row's time to collision. Case IDs must be usable as directory names.
+
 ## Read metrics.json
 
 `cases` keeps the original status, evidence errors and results by configured name.

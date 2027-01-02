@@ -4,6 +4,13 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- `viz.render.chart` draws charts in the look of the rendered frames: small multiples of lines
+  (`render_line_panels`) and labelled rows of dots against reference lines (`render_dot_rows`).
+- Markers can be a `diamond` or a `triangle-right` and take an edge width. An unknown marker symbol
+  or dash raises instead of drawing a triangle or a dotted line.
+- `t4e2e evaluate` takes `--debug-images` and `--debug-videos`: a time-series graph, and a bird's-eye
+  video, of every scored drive. `EvaluationRunner.evaluate` takes `on_result`, which sees each result
+  with its diagnostics.
 - New episode evaluator `time_to_collision`: how close in time an executed drive came to touching a
   road user, with the smallest TTC, the time exposed (TET) and time integrated (TIT) below a
   threshold, and a series per row.

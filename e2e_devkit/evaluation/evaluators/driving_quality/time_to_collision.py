@@ -40,7 +40,7 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
 
     No verdict. Diagnostics ``time_to_collision``: ``tick`` and ``track_id`` of the worst tick
     and its road user (None for both when TTC never fell below TTC*), and one list per row of
-    the drive: ``time_s`` from the first row, ``ttc_s`` (None where it is not below TTC*) and
+    the drive: ``time_s`` from the first row, ``ttc_s`` (None where it is not below TTC*), ``track_ids`` (its road user, None likewise) and
     ``score_so_far``, the score of the drive had it ended on that row. A row's TTC reads the
     ego's path and the road users as observed later in the drive. Aggregate as sum/count/mean
     over drives (``macro_average``).
@@ -114,6 +114,7 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
         series = torch.stack(
             (below, (below.cummin(0).values / self.threshold_s).clamp_max(1.0))
         ).tolist()
+        columns = seconds.argmin(1).tolist() if road.track_ids else [0] * len(series[0])
         return EvaluatorResult(
             metrics={
                 "min_ttc_s": low if found else None,
@@ -128,6 +129,11 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
                     "time_s": ns_to_s(times_ns - times_ns[0]).tolist(),
                     "ttc_s": [value if math.isfinite(value) else None for value in series[0]],
                     "score_so_far": series[1],
+                    "threshold_s": self.threshold_s,
+                    "track_ids": [
+                        road.track_ids[column] if math.isfinite(value) else None
+                        for column, value in zip(columns, series[0], strict=True)
+                    ],
                 }
             },
         )
