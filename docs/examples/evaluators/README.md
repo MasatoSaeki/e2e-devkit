@@ -25,7 +25,7 @@ need: an option left out takes the value shown here.
   a tagged reference. Pair `lane_goal` with `margin`.
 - Use [saved-run evaluation](../../evaluation-runs.md) for `road_user_contact`,
   `speed_limit`, `time_to_collision`, `drac`, `weaving`,
-  `sudden_acceleration` and `sudden_braking`.
+  `sudden_acceleration`, `sudden_braking` and `unnecessary_stop`.
   The live open-loop job rejects metrics that require an executed drive.
 
 | Category | Example | What it measures |
@@ -38,6 +38,7 @@ need: an option left out takes the value shown here.
 | Drive | [weaving](weaving.yaml) | Side-to-side motion across the lanes: lateral reversals and wobble |
 | Drive | [sudden_acceleration](sudden_acceleration.yaml) | Speeding up by 2.5 m/s2 or more |
 | Drive | [sudden_braking](sudden_braking.yaml) | Slowing down by 2.5 m/s2 or more |
+| Drive | [unnecessary_stop](unnecessary_stop.yaml) | Time standing still without a road user, red light, stop line or crosswalk to wait for |
 | Behavior | [arrival](arrival.yaml) | Terminal position and heading agreement |
 | Behavior | [departure](departure.yaml) | Displacement from the anchor |
 | Behavior | [lane_follow](lane_follow.yaml) | Ego box and tyres against the route lanes and their painted lines |

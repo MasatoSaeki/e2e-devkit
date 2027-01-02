@@ -133,6 +133,7 @@ def test_example_parameters_build_real_evaluator(path):
         "weaving",
         "sudden_acceleration",
         "sudden_braking",
+        "unnecessary_stop",
     ):
         assert evaluator.episode_requirements.executed_scene is not None
         assert evaluator.aggregate([]) == {}

@@ -18,6 +18,9 @@ from e2e_devkit.evaluation.evaluators.driving_quality.sudden_speed_change import
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
+from e2e_devkit.evaluation.evaluators.driving_quality.unnecessary_stop import (
+    UnnecessaryStopEvaluator,
+)
 from e2e_devkit.evaluation.evaluators.driving_quality.weaving import WeavingEvaluator
 from e2e_devkit.evaluation.recording import EvaluationCase, EvaluationRunWriter
 from tests.evaluation.evaluators.driving_quality.test_speed_limit import driving, posted_road
@@ -138,3 +141,14 @@ def test_writes_the_sudden_speed_change_graph_and_video(tmp_path, evaluator_type
 
     assert write_debug_images(tmp_path, case, "speed", evaluator, result)
     assert write_debug_video(tmp_path, case, "speed", evaluator, result)
+
+
+def test_writes_the_unnecessary_stop_graph_and_video(tmp_path):
+    poses = np.column_stack([np.minimum(np.arange(40.0), 10.0), np.full(40, RIGHT), np.zeros(40)])
+    executed = ttc_scene(poses, [], map_data=ROAD)
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = UnnecessaryStopEvaluator(device="cpu")
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    assert write_debug_images(tmp_path, case, "stop", evaluator, result)
+    assert write_debug_video(tmp_path, case, "stop", evaluator, result)

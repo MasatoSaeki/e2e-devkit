@@ -13,6 +13,7 @@ BUILTINS = {
     "simulation_health": ("simulation_health", "SimulationHealthEvaluator"),
     "road_user_contact": ("road_user_contact", "RoadUserContactEvaluator"),
     "speed_limit": ("driving_quality.speed_limit", "SpeedLimitEvaluator"),
+    "unnecessary_stop": ("driving_quality.unnecessary_stop", "UnnecessaryStopEvaluator"),
     "weaving": ("driving_quality.weaving", "WeavingEvaluator"),
     "sudden_acceleration": ("driving_quality.sudden_speed_change", "SuddenAccelerationEvaluator"),
     "sudden_braking": ("driving_quality.sudden_speed_change", "SuddenBrakingEvaluator"),

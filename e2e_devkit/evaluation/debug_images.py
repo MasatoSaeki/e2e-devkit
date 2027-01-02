@@ -28,6 +28,10 @@ from e2e_devkit.evaluation.evaluators.driving_quality.sudden_speed_change import
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
+from e2e_devkit.evaluation.evaluators.driving_quality.unnecessary_stop import (
+    REASONS,
+    UnnecessaryStopEvaluator,
+)
 from e2e_devkit.evaluation.evaluators.driving_quality.weaving import WeavingEvaluator
 from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M
 from e2e_devkit.viz.render.chart import LegendEntry, Panel, Series, render_line_panels
@@ -357,11 +361,77 @@ def _sudden_speed_change(
     return render_line_panels(panels, 1, legend, 3)
 
 
+def _reason_codes(reasons: list[str | None]) -> list[float]:
+    """Each row's reason as a height: the first of ``REASONS`` highest, "none" 0, moving NaN."""
+    codes = {name: float(len(REASONS) - i) for i, name in enumerate(REASONS)} | {"none": 0.0}
+    return [np.nan if reason is None else codes[reason] for reason in reasons]
+
+
+def _unnecessary_stop(
+    evaluator: UnnecessaryStopEvaluator,
+    case: EvaluationCase,
+    scene: T4Scene,
+    result: EvaluatorResult,
+) -> Image.Image:
+    """Speed, the reason of every standing row, the time without one and the score.
+
+    The recorded drive is drawn beside the executed one where its road users are observed.
+    """
+    metrics, trace = result.metrics, result.diagnostics["unnecessary_stop"]
+    time_s = trace["time_s"]
+    x_range = (time_s[0], time_s[-1])
+    speed = [Series(time_s, trace["speed_mps"], _DRIVE)]
+    reason = [Series(time_s, _reason_codes(trace["reason"]), _DRIVE)]
+    waited = [Series(time_s, trace["unnecessary_s"], _DRIVE)]
+    score = [Series(time_s, trace["score_so_far"], _DRIVE)]
+    legend = [LegendEntry("drive", _DRIVE), LegendEntry("standing", _LIMIT)]
+    if (found := _recorded_series(case, scene, time_s)) is not None:
+        reference, recorded = found
+        speed.insert(0, recorded(scene_ego(reference, torch.device("cpu")).speeds.tolist()))
+        legend.insert(1, LegendEntry("recorded drive", _RECORDED))
+        if _observed(reference) and reference.map is not None:
+            other = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=reference))
+            its = other.diagnostics["unnecessary_stop"]
+            reason.insert(0, recorded(_reason_codes(its["reason"])))
+            waited.insert(0, recorded(its["unnecessary_s"]))
+            score.insert(0, recorded(its["score_so_far"]))
+    title = (
+        f"score {metrics['score']:.3f}, {metrics['unnecessary_stops']:.0f} unnecessary stops,"
+        f" {metrics['unnecessary_stop_s']:.1f} s of {metrics['stopped_s']:.1f} s stopped"
+    )
+    names = ", ".join(f"{len(REASONS) - i} {name}" for i, name in enumerate(REASONS))
+    standstill = [trace["standstill_mps"]] * len(time_s)
+    panels = [
+        Panel(
+            [*speed, Series(time_s, standstill, _LIMIT)],
+            x_range,
+            title=title,
+            y_label="speed [m/s]",
+        ),
+        Panel(
+            reason,
+            x_range,
+            y_range=(-0.3, len(REASONS) + 0.3),
+            title=f"reason while standing: {names}, 0 none",
+        ),
+        Panel(waited, x_range, title="time standing without a reason [s]"),
+        Panel(
+            score,
+            x_range,
+            y_range=(-0.05, 1.05),
+            title="score so far",
+            x_label="time from the first row [s]",
+        ),
+    ]
+    return render_line_panels(panels, 1, legend, 3)
+
+
 _PICTURES: dict[type, Callable[[Any, EvaluationCase, T4Scene, EvaluatorResult], Image.Image]] = {
     SpeedLimitEvaluator: _speed_limit,
     TimeToCollisionEvaluator: _time_to_collision,
     DracEvaluator: _drac,
     WeavingEvaluator: _weaving,
+    UnnecessaryStopEvaluator: _unnecessary_stop,
     SuddenAccelerationEvaluator: _sudden_speed_change,
     SuddenBrakingEvaluator: _sudden_speed_change,
 }
@@ -418,17 +488,35 @@ def _sudden_speed_change_caption(
     )
 
 
+def _unnecessary_stop_caption(time_s: float, row: int, result: EvaluatorResult) -> str:
+    """One frame's numbers: the drive's score, time, speed and why the ego may stand."""
+    trace = result.diagnostics["unnecessary_stop"]
+    reason = trace["reason"][row]
+    shown = "moving" if reason is None else f"standing, reason {reason}"
+    if reason == "road_user":
+        shown += " (outlined in red)"
+    return (
+        f"score {result.metrics['score']:.3f}, t = {time_s:.1f} s,"
+        f" speed {trace['speed_mps'][row]:.2f} m/s, {shown}"
+    )
+
+
 _CAPTIONS: dict[type, Callable[[float, int, EvaluatorResult], str]] = {
     SpeedLimitEvaluator: _speed_limit_caption,
     TimeToCollisionEvaluator: _time_to_collision_caption,
     DracEvaluator: _drac_caption,
     WeavingEvaluator: _weaving_caption,
+    UnnecessaryStopEvaluator: _unnecessary_stop_caption,
     SuddenAccelerationEvaluator: partial(_sudden_speed_change_caption, "sudden_acceleration"),
     SuddenBrakingEvaluator: partial(_sudden_speed_change_caption, "sudden_braking"),
 }
 
 # The diagnostics naming the road user of each row, for the types that outline one.
-_MARKED: dict[type, str] = {TimeToCollisionEvaluator: "time_to_collision", DracEvaluator: "drac"}
+_MARKED: dict[type, str] = {
+    TimeToCollisionEvaluator: "time_to_collision",
+    DracEvaluator: "drac",
+    UnnecessaryStopEvaluator: "unnecessary_stop",
+}
 
 
 def write_debug_video(

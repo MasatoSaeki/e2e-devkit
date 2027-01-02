@@ -11,6 +11,8 @@ What users of the devkit will notice in each release, newest first.
 - `t4e2e evaluate` takes `--debug-images` and `--debug-videos`: a time-series graph, and a bird's-eye
   video, of every scored drive. `EvaluationRunner.evaluate` takes `on_result`, which sees each result
   with its diagnostics.
+- New episode evaluator `unnecessary_stop`: how long an executed drive stood still without a road
+  user, red light, stop line or crosswalk to wait for, with a score and a series per row.
 - New episode evaluators `sudden_acceleration` and `sudden_braking`: whether an executed drive's
   speed changed by 2.5 m/s2 or more, averaged over 0.5 s, with the events, their time, the
   strongest value and a series per row.
