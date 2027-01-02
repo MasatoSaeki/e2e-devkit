@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -15,6 +16,7 @@ from t4scene import T4Scene
 from e2e_devkit.common.artifact_io import write_json_atomic
 from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.data.scene_times import scene_step_s
+from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluatorInput
 from e2e_devkit.evaluation.contacts.road_users import scene_ego, scene_road_users
 from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLimitEvaluator
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
@@ -35,7 +37,9 @@ _RECORDED = Pen("#9e9e9e", 2.0)
 _BEV_HALF_M = 40.0
 
 
-def _speed_limit(case: EvaluationCase, scene: T4Scene, result: EvaluatorResult) -> Image.Image:
+def _speed_limit(
+    evaluator: object, case: EvaluationCase, scene: T4Scene, result: EvaluatorResult
+) -> Image.Image:
     """Speed and limit, overspeed and score so far over time."""
     metrics, trace = result.metrics, result.diagnostics["speed_limit"]
     time_s = trace["time_s"]
@@ -75,44 +79,68 @@ def _speed_limit(case: EvaluationCase, scene: T4Scene, result: EvaluatorResult) 
 
 
 def _time_to_collision(
-    case: EvaluationCase, scene: T4Scene, result: EvaluatorResult
+    evaluator: TimeToCollisionEvaluator,
+    case: EvaluationCase,
+    scene: T4Scene,
+    result: EvaluatorResult,
 ) -> Image.Image:
-    """Speed, time to collision against its threshold and score so far over time."""
+    """Speed, time to collision against its threshold and score so far over time.
+
+    The recorded drive is drawn beside the executed one: its speed, and, when the reference
+    Scene observes road users on every row, its TTC and score so far.
+    """
     metrics, trace = result.metrics, result.diagnostics["time_to_collision"]
     time_s, threshold = trace["time_s"], trace["threshold_s"]
     speeds = scene_ego(scene, torch.device("cpu")).speeds.tolist()
-    # A row at the threshold is one that is not below it.
-    ttc = [threshold if value is None else value for value in trace["ttc_s"]]
     x_range = (time_s[0], time_s[-1])
+    # A row at the threshold is one that is not below it.
+    speed = [Series(time_s, speeds, _DRIVE)]
+    ttc = [Series(time_s, [threshold if v is None else v for v in trace["ttc_s"]], _DRIVE)]
+    score = [Series(time_s, trace["score_so_far"], _DRIVE)]
+    legend = [LegendEntry("drive", _DRIVE), LegendEntry("threshold", _LIMIT)]
+    reference = case.reference_scene
+    if reference is not None and reference.ego is not None:
+        # The recorded drive on the executed drive's clock, only where it covers it.
+        times = np.asarray(reference.timestamps_ns, dtype=np.int64)
+        seconds = np.asarray(ns_to_s(times - scene.timestamps_ns[0]))
+        inside = (seconds >= time_s[0]) & (seconds <= time_s[-1])
+
+        def recorded(values: list[float]) -> Series:
+            return Series(seconds[inside].tolist(), np.asarray(values)[inside].tolist(), _RECORDED)
+
+        speed.insert(0, recorded(scene_ego(reference, torch.device("cpu")).speeds.tolist()))
+        legend.insert(1, LegendEntry("recorded drive", _RECORDED))
+        observed = reference.annotations
+        if observed is not None and bool(observed.available.all()):
+            other = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=reference))
+            its = other.diagnostics["time_to_collision"]
+            ttc.insert(0, recorded([threshold if v is None else v for v in its["ttc_s"]]))
+            score.insert(0, recorded(its["score_so_far"]))
     smallest = "none" if metrics["min_ttc_s"] is None else f"{metrics['min_ttc_s']:.2f} s"
     title = (
         f"score {metrics['score']:.3f}, min TTC {smallest}, TET {metrics['exposed_s']:.1f} s,"
         f" TIT {metrics['integrated_s2']:.2f} s2"
     )
     panels = [
-        Panel([Series(time_s, speeds, _DRIVE)], x_range, title=title, y_label="speed [m/s]"),
+        Panel(speed, x_range, title=title, y_label="speed [m/s]"),
         Panel(
-            [
-                Series(time_s, ttc, _DRIVE),
-                Series(time_s, [threshold] * len(time_s), _LIMIT),
-            ],
+            [*ttc, Series(time_s, [threshold] * len(time_s), _LIMIT)],
             x_range,
             y_range=(-0.05 * threshold, 1.1 * threshold),
             title="time to collision [s], drawn at the threshold where not below it",
         ),
         Panel(
-            [Series(time_s, trace["score_so_far"], _DRIVE)],
+            score,
             x_range,
             y_range=(-0.05, 1.05),
             title="score so far",
             x_label="time from the first row [s]",
         ),
     ]
-    legend = [LegendEntry("drive", _DRIVE), LegendEntry("threshold", _LIMIT)]
-    return render_line_panels(panels, 1, legend, 2)
+    return render_line_panels(panels, 1, legend, 3)
 
 
-_PICTURES: dict[type, Callable[[EvaluationCase, T4Scene, EvaluatorResult], Image.Image]] = {
+_PICTURES: dict[type, Callable[[Any, EvaluationCase, T4Scene, EvaluatorResult], Image.Image]] = {
     SpeedLimitEvaluator: _speed_limit,
     TimeToCollisionEvaluator: _time_to_collision,
 }
@@ -191,7 +219,7 @@ def write_debug_images(
         raise ValueError(f"cannot draw case {case.case_id!r}: it needs a file name and a drive")
     folder = directory / case.case_id
     folder.mkdir(parents=True, exist_ok=True)
-    draw(case, case.executed_scene, result).save(folder / f"{name}.png")
+    draw(evaluator, case, case.executed_scene, result).save(folder / f"{name}.png")
     series = {"metrics": result.metrics, "diagnostics": result.diagnostics}
     write_json_atomic(folder / f"{name}.json", json.loads(json.dumps(series)), allow_nan=False)
     return True

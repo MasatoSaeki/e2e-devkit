@@ -53,7 +53,8 @@ def test_evaluate_command_writes_the_pictures(tmp_path):
 def test_writes_the_time_to_collision_graph_and_marked_video(tmp_path):
     poses = np.column_stack([np.arange(22.0), np.full(22, RIGHT), np.zeros(22)])
     car = road_user("car", PerceptionLabelV1.CAR, 25.3, RIGHT, ticks=range(22))
-    case = EvaluationCase(case_id="drive", executed_scene=ttc_scene(poses, [car]))
+    executed = ttc_scene(poses, [car])
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
     evaluator = TimeToCollisionEvaluator(device="cpu")
     result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
 
