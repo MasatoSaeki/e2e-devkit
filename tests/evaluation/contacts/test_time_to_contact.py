@@ -21,7 +21,7 @@ def seconds(executed, horizon_steps=40):
     ego = scene_ego(executed, CPU)
     road = scene_road_users(executed, min_side_m=MIN_BOX_SIDE_M, device=CPU)
     return path_contact_seconds(
-        None, ego, road, interval_s=DT, horizon_steps=horizon_steps, standstill_mps=STANDSTILL_MPS
+        ego, road, interval_s=DT, horizon_steps=horizon_steps, standstill_mps=STANDSTILL_MPS
     )
 
 
