@@ -1,15 +1,11 @@
 """How close in time the ego came to touching a road user over a complete execution."""
 
 import math
-from dataclasses import replace
 
-import numpy as np
 import torch
 
 from e2e_devkit.common.devices import resolve_device
-from e2e_devkit.common.timestamps import ns_to_s
 from e2e_devkit.common.validation import require_float
-from e2e_devkit.data.scene_times import require_grid_times, scene_step_s
 from e2e_devkit.data.standstill import STANDSTILL_MPS
 from e2e_devkit.evaluation.base.episode_evaluator import (
     EpisodeEvaluator,
@@ -18,9 +14,7 @@ from e2e_devkit.evaluation.base.episode_evaluator import (
     EpisodeSceneRequirements,
 )
 from e2e_devkit.evaluation.base.evaluator import EvaluatorResult
-from e2e_devkit.evaluation.contacts.road_users import scene_ego, scene_road_users
-from e2e_devkit.evaluation.contacts.time_to_contact import path_contact_seconds
-from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M
+from e2e_devkit.evaluation.contacts.time_to_contact import observed_drive, path_contacts
 
 from ..aggregation import macro_average
 
@@ -66,32 +60,18 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
 
     def evaluate_episode(self, inputs: EpisodeEvaluatorInput) -> EvaluatorResult:
         """Find each tick's smallest TTC, refusing gaps in observation coverage."""
-        scene = inputs.executed_scene
-        if scene is None or scene.ego is None or scene.annotations is None:
-            raise ValueError("time_to_collision needs an executed Scene with ego and annotations")
-        if len(scene.timestamps_ns) < 2:
-            raise ValueError("time_to_collision needs an execution of at least two rows")
-        require_grid_times(scene, scene.ego.odometry_timestamps_ns, name="executed ego poses")
-        require_grid_times(scene, scene.annotations.timestamps_ns, name="executed annotations")
-        available = scene.annotations.available
-        if isinstance(available, torch.Tensor) and not available.is_cpu:
-            # The packed box reader also needs the flags on the host.
-            available = available.cpu()
-            scene = replace(scene, annotations=replace(scene.annotations, available=available))
-        if available.shape != (len(scene.timestamps_ns),) or not available.all():
-            raise ValueError("incomplete annotation coverage")
-        interval_s = scene_step_s(scene)
-        ego = scene_ego(scene, self.device)
-        road = scene_road_users(scene, min_side_m=MIN_BOX_SIDE_M, device=self.device)
+        interval_s, time_s, ego, road = observed_drive(
+            inputs.executed_scene, "time_to_collision", self.device
+        )
         # The longest horizon whose TTC can fall below the threshold.
         horizon_steps = math.ceil(self.threshold_s / interval_s - 1e-9) - 1
-        seconds = path_contact_seconds(
+        seconds = path_contacts(
             ego,
             road,
             interval_s=interval_s,
             horizon_steps=horizon_steps,
             standstill_mps=self.standstill_mps,
-        )
+        ).seconds
         if road.track_ids:
             nearest, column = seconds.min(dim=1)
         else:
@@ -109,7 +89,6 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
             )
         ).tolist()
         found = low < self.threshold_s
-        times_ns = np.asarray(scene.timestamps_ns, dtype=np.int64)
         below = torch.where(nearest < self.threshold_s, nearest, math.inf)
         series = torch.stack(
             (below, (below.cummin(0).values / self.threshold_s).clamp_max(1.0))
@@ -126,7 +105,7 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
                 "time_to_collision": {
                     "tick": int(tick) if found else None,
                     "track_id": road.track_ids[int(track)] if found else None,
-                    "time_s": ns_to_s(times_ns - times_ns[0]).tolist(),
+                    "time_s": time_s,
                     "ttc_s": [value if math.isfinite(value) else None for value in series[0]],
                     "score_so_far": series[1],
                     "threshold_s": self.threshold_s,

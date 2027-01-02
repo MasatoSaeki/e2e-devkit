@@ -24,7 +24,7 @@ need: an option left out takes the value shown here.
   use `t4e2e evaluate-executed-scenes` for comparisons or `t4e2e evaluate` with
   a tagged reference. Pair `lane_goal` with `margin`.
 - Use [saved-run evaluation](../../evaluation-runs.md) for `road_user_contact`,
-  `speed_limit` and `time_to_collision`.
+  `speed_limit`, `time_to_collision` and `drac`.
   The live open-loop job rejects metrics that require an executed drive.
 
 | Category | Example | What it measures |
@@ -33,6 +33,7 @@ need: an option left out takes the value shown here.
 | Drive | [road_user_contact](road_user_contact.yaml) | First contacts with tracked road users |
 | Drive | [speed_limit](speed_limit.yaml) | Overspeed above the lanes' posted limits, scored as nuPlan does |
 | Drive | [time_to_collision](time_to_collision.yaml) | Time-to-collision exposure: smallest TTC, TET and TIT |
+| Drive | [drac](drac.yaml) | Deceleration rate to avoid a crash: the braking needed to avoid the contacts ahead |
 | Behavior | [arrival](arrival.yaml) | Terminal position and heading agreement |
 | Behavior | [departure](departure.yaml) | Displacement from the anchor |
 | Behavior | [lane_follow](lane_follow.yaml) | Ego box and tyres against the route lanes and their painted lines |

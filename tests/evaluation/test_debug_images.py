@@ -8,6 +8,7 @@ from t4scene.taxonomy import PerceptionLabelV1
 from e2e_devkit.cli import main
 from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluatorInput
 from e2e_devkit.evaluation.debug_images import write_debug_images, write_debug_video
+from e2e_devkit.evaluation.evaluators.driving_quality.drac import DracEvaluator
 from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLimitEvaluator
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
@@ -64,3 +65,18 @@ def test_writes_the_time_to_collision_graph_and_marked_video(tmp_path):
     assert result.diagnostics["time_to_collision"]["track_ids"][-1] == "car"
     assert (tmp_path / "drive" / "ttc.png").stat().st_size > 0
     assert (tmp_path / "drive" / "ttc.mp4").stat().st_size > 0
+
+
+def test_writes_the_drac_graph_and_marked_video(tmp_path):
+    poses = np.column_stack([np.arange(22.0), np.full(22, RIGHT), np.zeros(22)])
+    car = road_user("car", PerceptionLabelV1.CAR, 25.3, RIGHT, ticks=range(22))
+    executed = ttc_scene(poses, [car])
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = DracEvaluator(device="cpu")
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    assert write_debug_images(tmp_path, case, "drac", evaluator, result)
+    assert write_debug_video(tmp_path, case, "drac", evaluator, result)
+
+    assert (tmp_path / "drive" / "drac.png").stat().st_size > 0
+    assert (tmp_path / "drive" / "drac.mp4").stat().st_size > 0

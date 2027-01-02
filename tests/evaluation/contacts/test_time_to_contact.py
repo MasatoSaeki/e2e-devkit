@@ -9,7 +9,7 @@ from t4scene.taxonomy import PerceptionLabelV1
 
 from e2e_devkit.data.standstill import STANDSTILL_MPS
 from e2e_devkit.evaluation.contacts.road_users import scene_ego, scene_road_users
-from e2e_devkit.evaluation.contacts.time_to_contact import path_contact_seconds
+from e2e_devkit.evaluation.contacts.time_to_contact import path_contacts
 from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M
 from tests.fixtures.margin import DT, RIGHT, road_user, scene
 
@@ -20,9 +20,9 @@ def seconds(executed, horizon_steps=40):
     """The kernel's `(T, A)` times on the Scene `executed`."""
     ego = scene_ego(executed, CPU)
     road = scene_road_users(executed, min_side_m=MIN_BOX_SIDE_M, device=CPU)
-    return path_contact_seconds(
+    return path_contacts(
         ego, road, interval_s=DT, horizon_steps=horizon_steps, standstill_mps=STANDSTILL_MPS
-    )
+    ).seconds
 
 
 def straight(xs, y=RIGHT):

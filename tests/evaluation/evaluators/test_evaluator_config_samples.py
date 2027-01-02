@@ -122,7 +122,7 @@ def test_example_parameters_build_real_evaluator(path):
         assert evaluator.episode_requirements.simulation_context is not None
         assert evaluator.aggregate([])["completion_rate"] is None
         return
-    if path.stem in ("road_user_contact", "speed_limit", "time_to_collision"):
+    if path.stem in ("road_user_contact", "speed_limit", "time_to_collision", "drac"):
         assert evaluator.episode_requirements.executed_scene is not None
         assert evaluator.aggregate([]) == {}
         return
