@@ -73,11 +73,10 @@ def path_contact_seconds(
     when = torch.arange(ticks, device=device)[:, None] + steps  # (T, S)
     seen = when < ticks
     when = when.clamp(max=ticks - 1)
-    behind = from_behind(ego, road, rear_heading_deg=REAR_HEADING_DEG)  # (T, A)
     possible = (
         road.valid[when]
         & seen[..., None]
-        & ~behind[:, None, :]
+        & ~from_behind(ego, road, rear_heading_deg=REAR_HEADING_DEG)[:, None, :]
         & (ego.speeds > standstill_mps)[:, None, None]
     )  # (T, S, A)
     # Only the pairs whose circumscribed circles meet can touch.
@@ -136,5 +135,4 @@ def path_contact_seconds(
     started = happened.contact & (torch.arange(ticks, device=device)[:, None] >= happened.tick)
     seconds = torch.where(started & ~happened.at_fault, math.inf, seconds)
     moving = (ego.speeds > standstill_mps)[:, None]
-    still = started & happened.at_fault & happened.touching & ~behind
-    return torch.where(still & moving, 0.0, seconds)
+    return torch.where(started & happened.at_fault & happened.touching & moving, 0.0, seconds)
