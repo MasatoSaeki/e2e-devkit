@@ -8,6 +8,9 @@ What users of the devkit will notice in each release, newest first.
   (`render_line_panels`) and labelled rows of dots against reference lines (`render_dot_rows`).
 - Markers can be a `diamond` or a `triangle-right` and take an edge width. An unknown marker symbol
   or dash raises instead of drawing a triangle or a dotted line.
+- `t4e2e evaluate` takes `--debug-images` and `--debug-videos`: a time-series graph, and a bird's-eye
+  video, of every scored drive. `EvaluationRunner.evaluate` takes `on_result`, which sees each result
+  with its diagnostics.
 - New episode evaluator `speed_limit`: how far and how long an executed drive was above the lanes'
   posted speed limits, scored as nuPlan's speed-limit compliance does, with a series per row.
 - `evaluate-scene-open-loop` exits with code 1 when a case failed, as `evaluate` and
