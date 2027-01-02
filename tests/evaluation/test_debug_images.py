@@ -11,6 +11,10 @@ from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluatorInput
 from e2e_devkit.evaluation.debug_images import write_debug_images, write_debug_video
 from e2e_devkit.evaluation.evaluators.driving_quality.drac import DracEvaluator
 from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLimitEvaluator
+from e2e_devkit.evaluation.evaluators.driving_quality.sudden_speed_change import (
+    SuddenAccelerationEvaluator,
+    SuddenBrakingEvaluator,
+)
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
@@ -122,3 +126,15 @@ def test_writes_the_weaving_graph_and_video(tmp_path, offset):
 
     assert write_debug_images(tmp_path, case, "weaving", evaluator, result)
     assert write_debug_video(tmp_path, case, "weaving", evaluator, result)
+
+
+@pytest.mark.parametrize("evaluator_type", [SuddenAccelerationEvaluator, SuddenBrakingEvaluator])
+def test_writes_the_sudden_speed_change_graph_and_video(tmp_path, evaluator_type):
+    poses = np.column_stack([np.arange(22.0) ** 2 * 0.02, np.full(22, RIGHT), np.zeros(22)])
+    executed = ttc_scene(poses, [])
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = evaluator_type()
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    assert write_debug_images(tmp_path, case, "speed", evaluator, result)
+    assert write_debug_video(tmp_path, case, "speed", evaluator, result)

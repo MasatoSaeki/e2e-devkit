@@ -11,6 +11,9 @@ What users of the devkit will notice in each release, newest first.
 - `t4e2e evaluate` takes `--debug-images` and `--debug-videos`: a time-series graph, and a bird's-eye
   video, of every scored drive. `EvaluationRunner.evaluate` takes `on_result`, which sees each result
   with its diagnostics.
+- New episode evaluators `sudden_acceleration` and `sudden_braking`: whether an executed drive's
+  speed changed by 2.5 m/s2 or more, averaged over 0.5 s, with the events, their time, the
+  strongest value and a series per row.
 - New episode evaluator `weaving`: how often an executed drive turned back across its lanes and
   how far it wobbled, passed or failed, with a series per row.
 - New episode evaluator `drac`: the deceleration an executed drive would have needed to avoid the

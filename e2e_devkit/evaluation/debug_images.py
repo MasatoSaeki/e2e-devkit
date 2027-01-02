@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -14,12 +15,16 @@ from PIL import Image
 from t4scene import T4Scene
 
 from e2e_devkit.common.artifact_io import write_json_atomic
-from e2e_devkit.common.timestamps import ns_to_s
+from e2e_devkit.common.timestamps import ns_to_s, s_to_ns
 from e2e_devkit.data.scene_times import scene_step_s
 from e2e_devkit.evaluation.base.episode_evaluator import EpisodeEvaluatorInput
 from e2e_devkit.evaluation.contacts.road_users import scene_ego, scene_road_users
 from e2e_devkit.evaluation.evaluators.driving_quality.drac import DracEvaluator
 from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLimitEvaluator
+from e2e_devkit.evaluation.evaluators.driving_quality.sudden_speed_change import (
+    SuddenAccelerationEvaluator,
+    SuddenBrakingEvaluator,
+)
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
@@ -299,11 +304,66 @@ def _weaving(
     return render_line_panels(panels, 1, legend, 3)
 
 
+def _sudden_speed_change(
+    evaluator: SuddenAccelerationEvaluator | SuddenBrakingEvaluator,
+    case: EvaluationCase,
+    scene: T4Scene,
+    result: EvaluatorResult,
+) -> Image.Image:
+    """Speed, acceleration against its threshold, events and the score over time.
+
+    The recorded drive is drawn beside the executed one where it is long enough to score.
+    """
+    metrics, trace = result.metrics, result.diagnostics[evaluator.kind]
+    time_s = trace["time_s"]
+    threshold = evaluator.direction * trace["threshold_mps2"]
+    x_range = (time_s[0], time_s[-1])
+    speed = [Series(time_s, trace["speed_mps"], _DRIVE)]
+    acceleration = [Series(time_s, _gaps(trace["acceleration_mps2"]), _DRIVE)]
+    events = [Series(time_s, trace["events_so_far"], _DRIVE)]
+    score = [Series(time_s, trace["score_so_far"], _DRIVE)]
+    legend = [LegendEntry("drive", _DRIVE), LegendEntry("threshold", _LIMIT)]
+    if (found := _recorded_series(case, scene, time_s)) is not None:
+        reference, recorded = found
+        speed.insert(0, recorded(scene_ego(reference, torch.device("cpu")).speeds.tolist()))
+        legend.insert(1, LegendEntry("recorded drive", _RECORDED))
+        # The evaluator needs a full window.
+        if reference.timestamps_ns[-1] - reference.timestamps_ns[0] >= s_to_ns(evaluator.window_s):
+            other = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=reference))
+            its = other.diagnostics[evaluator.kind]
+            acceleration.insert(0, recorded(_gaps(its["acceleration_mps2"])))
+            events.insert(0, recorded(its["events_so_far"]))
+            score.insert(0, recorded(its["score_so_far"]))
+    title = (
+        f"score {metrics['score']:.0f}, {metrics['events']:.0f} events,"
+        f" {evaluator.peak_name.split('_')[1]} up to {metrics[evaluator.peak_name]:.2f} m/s2"
+    )
+    panels = [
+        Panel(speed, x_range, title=title, y_label="speed [m/s]"),
+        Panel(
+            [*acceleration, Series(time_s, [threshold] * len(time_s), _LIMIT)],
+            x_range,
+            title="acceleration over the window from each row [m/s2]",
+        ),
+        Panel(events, x_range, title="events so far"),
+        Panel(
+            score,
+            x_range,
+            y_range=(-0.05, 1.05),
+            title="score so far",
+            x_label="time from the first row [s]",
+        ),
+    ]
+    return render_line_panels(panels, 1, legend, 3)
+
+
 _PICTURES: dict[type, Callable[[Any, EvaluationCase, T4Scene, EvaluatorResult], Image.Image]] = {
     SpeedLimitEvaluator: _speed_limit,
     TimeToCollisionEvaluator: _time_to_collision,
     DracEvaluator: _drac,
     WeavingEvaluator: _weaving,
+    SuddenAccelerationEvaluator: _sudden_speed_change,
+    SuddenBrakingEvaluator: _sudden_speed_change,
 }
 
 
@@ -345,11 +405,26 @@ def _weaving_caption(time_s: float, row: int, result: EvaluatorResult) -> str:
     )
 
 
+def _sudden_speed_change_caption(
+    kind: str, time_s: float, row: int, result: EvaluatorResult
+) -> str:
+    """One frame's numbers: the drive's score, time, speed and the acceleration from this row."""
+    trace = result.diagnostics[kind]
+    value = trace["acceleration_mps2"][row]
+    shown = "none" if value is None else f"{value:.2f} m/s2"
+    return (
+        f"score {result.metrics['score']:.0f}, t = {time_s:.1f} s,"
+        f" speed {trace['speed_mps'][row]:.2f} m/s, acceleration {shown}"
+    )
+
+
 _CAPTIONS: dict[type, Callable[[float, int, EvaluatorResult], str]] = {
     SpeedLimitEvaluator: _speed_limit_caption,
     TimeToCollisionEvaluator: _time_to_collision_caption,
     DracEvaluator: _drac_caption,
     WeavingEvaluator: _weaving_caption,
+    SuddenAccelerationEvaluator: partial(_sudden_speed_change_caption, "sudden_acceleration"),
+    SuddenBrakingEvaluator: partial(_sudden_speed_change_caption, "sudden_braking"),
 }
 
 # The diagnostics naming the road user of each row, for the types that outline one.
