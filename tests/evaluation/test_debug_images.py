@@ -14,9 +14,10 @@ from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLi
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
+from e2e_devkit.evaluation.evaluators.driving_quality.weaving import WeavingEvaluator
 from e2e_devkit.evaluation.recording import EvaluationCase, EvaluationRunWriter
 from tests.evaluation.evaluators.driving_quality.test_speed_limit import driving, posted_road
-from tests.fixtures.margin import RIGHT, road_user
+from tests.fixtures.margin import RIGHT, ROAD, road_user
 from tests.fixtures.margin import scene as ttc_scene
 
 
@@ -108,3 +109,16 @@ def test_draws_a_drac_whose_closing_speed_exceeds_the_ego_speed(tmp_path):
     closing = [v for v in result.diagnostics["drac"]["closing_mps"] if v is not None]
     assert max(closing) > 2.0 * 1.1
     assert write_debug_images(tmp_path, case, "drac", evaluator, result)
+
+
+@pytest.mark.parametrize("offset", [RIGHT, 50.0], ids=["on the lane", "off every lane"])
+def test_writes_the_weaving_graph_and_video(tmp_path, offset):
+    ticks = np.arange(60)
+    poses = np.column_stack([ticks * 0.5, offset + 0.4 * np.sin(ticks / 3.0), np.zeros(60)])
+    executed = ttc_scene(poses, [], map_data=ROAD)
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = WeavingEvaluator()
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    assert write_debug_images(tmp_path, case, "weaving", evaluator, result)
+    assert write_debug_video(tmp_path, case, "weaving", evaluator, result)

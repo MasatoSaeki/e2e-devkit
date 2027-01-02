@@ -348,7 +348,7 @@ to encode the messages or pass the SDK objects to the writer above.
 | Reference window with future traffic participants | `object_avoidance` |
 | Recorded ego future at the decision anchor | `arrival`, `stop_overshoot`, `lane_change`, `prediction_error`, `trajectory_hit`, `proposal_score` |
 | Tagged reference and aligned drive | `margin`, `lane_goal` (with margin), `yield_crossing`, `lead_departure` |
-| Executed drive alone | `road_user_contact`, `speed_limit`, `time_to_collision`, `drac` |
+| Executed drive alone | `road_user_contact`, `speed_limit`, `time_to_collision`, `drac`, `weaving` |
 
 Each evaluator additionally validates its own required fields and coverage. A reference
 for a closed-loop episode does not automatically provide a counterfactual future at
@@ -373,7 +373,7 @@ with plan or drive metrics such as `road_user_contact`.
 `debug/<case>/<evaluator>.png` (time-series graphs) and `.json` (the metrics and series). Adding
 `--debug-videos` writes `<evaluator>.mp4`, the bird's eye of every row of the executed drive in
 real time; it needs `ffmpeg` and takes far longer than scoring. `speed_limit`,
-`time_to_collision` and `drac` draw them; other evaluator types write nothing. A
+`time_to_collision`, `drac` and `weaving` draw them; other evaluator types write nothing. A
 `time_to_collision` or `drac` video outlines in red the road user of each row's value. Case IDs
 must be usable as directory names.
 

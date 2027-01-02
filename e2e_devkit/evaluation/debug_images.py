@@ -23,6 +23,7 @@ from e2e_devkit.evaluation.evaluators.driving_quality.speed_limit import SpeedLi
 from e2e_devkit.evaluation.evaluators.driving_quality.time_to_collision import (
     TimeToCollisionEvaluator,
 )
+from e2e_devkit.evaluation.evaluators.driving_quality.weaving import WeavingEvaluator
 from e2e_devkit.geometry.boxes import MIN_BOX_SIDE_M
 from e2e_devkit.viz.render.chart import LegendEntry, Panel, Series, render_line_panels
 from e2e_devkit.viz.render.style import Pen
@@ -240,10 +241,69 @@ def _drac(
     return render_line_panels(panels, 1, legend, 3)
 
 
+def _weaving(
+    evaluator: WeavingEvaluator, case: EvaluationCase, scene: T4Scene, result: EvaluatorResult
+) -> Image.Image:
+    """Speed, drift across the lanes, reversals and wobble against their limits and the score.
+
+    The recorded drive is drawn beside the executed one where its reference Scene is on the map.
+    """
+    metrics, trace = result.metrics, result.diagnostics["weaving"]
+    time_s = trace["time_s"]
+    most, widest = trace["max_reversals"], trace["max_wobble_m"]
+    x_range = (time_s[0], time_s[-1])
+    speeds = scene_ego(scene, torch.device("cpu")).speeds.tolist()
+    speed = [Series(time_s, speeds, _DRIVE)]
+    drift = [Series(time_s, trace["drift_m"], _DRIVE)]
+    count = [Series(time_s, trace["reversals"], _DRIVE)]
+    wobble = [Series(time_s, _gaps(trace["wobble_m"]), _DRIVE)]
+    score = [Series(time_s, trace["score_so_far"], _DRIVE)]
+    legend = [LegendEntry("drive", _DRIVE), LegendEntry("fail limit", _LIMIT)]
+    if (found := _recorded_series(case, scene, time_s)) is not None:
+        reference, recorded = found
+        speed.insert(0, recorded(scene_ego(reference, torch.device("cpu")).speeds.tolist()))
+        legend.insert(1, LegendEntry("recorded drive", _RECORDED))
+        # The evaluator needs three rows and the map.
+        if len(reference.timestamps_ns) >= 3 and reference.map is not None:
+            other = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=reference))
+            its = other.diagnostics["weaving"]
+            drift.insert(0, recorded(its["drift_m"]))
+            count.insert(0, recorded(its["reversals"]))
+            wobble.insert(0, recorded(_gaps(its["wobble_m"])))
+            score.insert(0, recorded(its["score_so_far"]))
+    title = (
+        f"score {metrics['score']:.0f}, {metrics['lateral_reversals']:.0f} reversals,"
+        f" max wobble {metrics['max_lateral_wobble_m']:.2f} m"
+    )
+    panels = [
+        Panel(speed, x_range, title=title, y_label="speed [m/s]"),
+        Panel(drift, x_range, title="drift across the lanes, left positive [m]"),
+        Panel(
+            [*count, Series(time_s, [most] * len(time_s), _LIMIT)],
+            x_range,
+            title="reversals so far",
+        ),
+        Panel(
+            [*wobble, Series(time_s, [widest] * len(time_s), _LIMIT)],
+            x_range,
+            title="wobble over the last window [m]",
+        ),
+        Panel(
+            score,
+            x_range,
+            y_range=(-0.05, 1.05),
+            title="score so far",
+            x_label="time from the first row [s]",
+        ),
+    ]
+    return render_line_panels(panels, 1, legend, 3)
+
+
 _PICTURES: dict[type, Callable[[Any, EvaluationCase, T4Scene, EvaluatorResult], Image.Image]] = {
     SpeedLimitEvaluator: _speed_limit,
     TimeToCollisionEvaluator: _time_to_collision,
     DracEvaluator: _drac,
+    WeavingEvaluator: _weaving,
 }
 
 
@@ -273,10 +333,23 @@ def _drac_caption(time_s: float, row: int, result: EvaluatorResult) -> str:
     return f"score {result.metrics['score']:.3f}, t = {time_s:.1f} s, DRAC {shown}"
 
 
+def _weaving_caption(time_s: float, row: int, result: EvaluatorResult) -> str:
+    """One frame's numbers: the drive's score, time, drift, reversals so far and wobble."""
+    trace = result.diagnostics["weaving"]
+    wobble = trace["wobble_m"][row]
+    shown = "none" if wobble is None else f"{wobble:.2f} m"
+    return (
+        f"score {result.metrics['score']:.0f}, t = {time_s:.1f} s,"
+        f" drift {trace['drift_m'][row]:.2f} m, reversals {trace['reversals'][row]},"
+        f" wobble {shown}"
+    )
+
+
 _CAPTIONS: dict[type, Callable[[float, int, EvaluatorResult], str]] = {
     SpeedLimitEvaluator: _speed_limit_caption,
     TimeToCollisionEvaluator: _time_to_collision_caption,
     DracEvaluator: _drac_caption,
+    WeavingEvaluator: _weaving_caption,
 }
 
 # The diagnostics naming the road user of each row, for the types that outline one.

@@ -124,6 +124,21 @@ def missing_lane_ids(data: MapData, lane_ids: Iterable[int | str]) -> list[int]:
 
 
 @per_map
+def junction_lanes(data: MapData) -> np.ndarray:
+    """The sorted IDs of the lanes through junctions: those with Autoware's ``turn_direction`` tag, which every lanelet of an intersection carries; read once per native map, so read-only."""
+    ids = np.array(
+        sorted(
+            lane.id
+            for lane in native_lanes(data.lanelet_map)
+            if attribute(lane, "turn_direction") is not None
+        ),
+        dtype=np.int64,
+    )
+    ids.flags.writeable = False
+    return ids
+
+
+@per_map
 def lane_successors(data: MapData) -> dict[int, list[int]]:
     """The lane IDs, in map order, each with the lanes that follow it; shared read-only per map.
 
