@@ -93,3 +93,18 @@ def test_draws_a_drive_that_never_closes_in_on_anyone(tmp_path, evaluator_type):
 
     assert write_debug_images(tmp_path, case, "empty", evaluator, result)
     assert write_debug_video(tmp_path, case, "empty", evaluator, result)
+
+
+def test_draws_a_drac_whose_closing_speed_exceeds_the_ego_speed(tmp_path):
+    # An oncoming car: the gap closes faster than the ego drives.
+    ticks = np.arange(22)
+    poses = np.column_stack([ticks * 0.4, np.full(22, RIGHT), np.zeros(22)])
+    car = road_user("car", PerceptionLabelV1.CAR, 30.0 - ticks * 2.0, RIGHT, ticks=ticks)
+    executed = ttc_scene(poses, [car])
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = DracEvaluator(device="cpu")
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    closing = [v for v in result.diagnostics["drac"]["closing_mps"] if v is not None]
+    assert max(closing) > 2.0 * 1.1
+    assert write_debug_images(tmp_path, case, "drac", evaluator, result)

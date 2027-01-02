@@ -199,15 +199,18 @@ def _drac(
         f"score {metrics['score']:.3f}, max DRAC {shown},"
         f" above {low:.2f} for {metrics['exceeded_s']:.1f} s"
     )
+    # A road user coming towards the ego closes in faster than the ego drives. The 1 keeps a
+    # scale on a drive without a contact ahead.
+    closing = _gaps(trace["closing_mps"])
+    closing_top = 1.1 * np.nanmax([1.0, *closing])
     # The scale holds both thresholds and the largest value drawn.
     top = 1.1 * max(high, *(value for series in drac for value in series.y))
     panels = [
         Panel(speed, x_range, title=title, y_label="speed [m/s]"),
         Panel(
-            [Series(time_s, _gaps(trace["closing_mps"]), _DRIVE)],
+            [Series(time_s, closing, _DRIVE)],
             x_range,
-            # A drive without a contact ahead has no value to fit a scale to.
-            y_range=(-0.5, 1.1 * max(1.0, *speeds)),
+            y_range=(-0.05 * closing_top, closing_top),
             title="closing speed on the road user of the DRAC [m/s]",
         ),
         Panel(
