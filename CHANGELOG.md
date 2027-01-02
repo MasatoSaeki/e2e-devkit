@@ -4,6 +4,9 @@ What users of the devkit will notice in each release, newest first.
 
 ## Unreleased
 
+- New episode evaluator `time_to_collision`: how close in time an executed drive came to touching a
+  road user, with the smallest TTC, the time exposed (TET) and time integrated (TIT) below a
+  threshold, and a series per row.
 - New episode evaluator `speed_limit`: how far and how long an executed drive was above the lanes'
   posted speed limits, scored as nuPlan's speed-limit compliance does, with a series per row.
 - `evaluate-scene-open-loop` exits with code 1 when a case failed, as `evaluate` and

@@ -13,6 +13,7 @@ BUILTINS = {
     "simulation_health": ("simulation_health", "SimulationHealthEvaluator"),
     "road_user_contact": ("road_user_contact", "RoadUserContactEvaluator"),
     "speed_limit": ("driving_quality.speed_limit", "SpeedLimitEvaluator"),
+    "time_to_collision": ("driving_quality.time_to_collision", "TimeToCollisionEvaluator"),
     "arrival": ("behavior.arrival", "ArrivalEvaluator"),
     "departure": ("behavior.departure", "DepartureEvaluator"),
     "lane_follow": ("behavior.lane_follow", "LaneFollowEvaluator"),
