@@ -81,3 +81,24 @@ def test_a_higher_threshold_counts_more_exposure():
 def test_the_threshold_must_be_positive(threshold_s):
     with pytest.raises(ValueError, match="threshold_s"):
         TimeToCollisionEvaluator(threshold_s=threshold_s, device="cpu")
+
+
+def test_a_road_user_that_runs_into_the_side_is_not_the_egos_fault():
+    # A faster car alongside, overlapping the ego's side, that then moves ahead of its front.
+    ticks = np.arange(22)
+    car = road_user("car", PerceptionLabelV1.CAR, ticks * 1.4, RIGHT + 1.8, ticks=ticks)
+    result = evaluate(scene(straight(ticks * 1.0), [car]))
+    assert result.metrics["score"] == 1.0
+    assert result.metrics["exposed_s"] == 0.0
+
+
+def test_a_stopped_car_grazed_by_the_side_is_the_egos_fault():
+    ticks = np.arange(22)
+    car = road_user("car", PerceptionLabelV1.CAR, 12.0, RIGHT + 1.8, ticks=ticks)
+    result = evaluate(scene(straight(ticks * 1.0), [car]))
+    assert result.metrics["score"] == 0.0
+
+
+def test_a_drive_without_road_users_scores_one():
+    result = evaluate(scene(straight(np.arange(22) * 1.0), []))
+    assert result.metrics["score"] == 1.0

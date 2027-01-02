@@ -49,7 +49,7 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
     reference = False
     aggregate = staticmethod(macro_average)
     episode_requirements = EpisodeEvaluatorRequirements(
-        executed_scene=EpisodeSceneRequirements(fields=frozenset({"ego", "annotations"}))
+        executed_scene=EpisodeSceneRequirements(fields=frozenset({"ego", "annotations", "map"}))
     )
 
     def __init__(
@@ -86,6 +86,7 @@ class TimeToCollisionEvaluator(EpisodeEvaluator):
         # The longest horizon whose TTC can fall below the threshold.
         horizon_steps = math.ceil(self.threshold_s / interval_s - 1e-9) - 1
         seconds = path_contact_seconds(
+            scene,
             ego,
             road,
             interval_s=interval_s,
