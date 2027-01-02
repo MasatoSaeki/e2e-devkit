@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pytest
 from t4scene.taxonomy import PerceptionLabelV1
 
 from e2e_devkit.cli import main
@@ -80,3 +81,15 @@ def test_writes_the_drac_graph_and_marked_video(tmp_path):
 
     assert (tmp_path / "drive" / "drac.png").stat().st_size > 0
     assert (tmp_path / "drive" / "drac.mp4").stat().st_size > 0
+
+
+@pytest.mark.parametrize("evaluator_type", [TimeToCollisionEvaluator, DracEvaluator])
+def test_draws_a_drive_that_never_closes_in_on_anyone(tmp_path, evaluator_type):
+    poses = np.column_stack([np.arange(22.0), np.full(22, RIGHT), np.zeros(22)])
+    executed = ttc_scene(poses, [])
+    case = EvaluationCase(case_id="drive", executed_scene=executed, reference_scene=executed)
+    evaluator = evaluator_type(device="cpu")
+    result = evaluator.evaluate_episode(EpisodeEvaluatorInput(executed_scene=case.executed_scene))
+
+    assert write_debug_images(tmp_path, case, "empty", evaluator, result)
+    assert write_debug_video(tmp_path, case, "empty", evaluator, result)

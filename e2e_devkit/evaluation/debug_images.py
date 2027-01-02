@@ -206,11 +206,14 @@ def _drac(
         Panel(
             [Series(time_s, _gaps(trace["closing_mps"]), _DRIVE)],
             x_range,
+            # A drive without a contact ahead has no value to fit a scale to.
+            y_range=(-0.5, 1.1 * max(1.0, *speeds)),
             title="closing speed on the road user of the DRAC [m/s]",
         ),
         Panel(
             [Series(time_s, _gaps(trace["contact_s"]), _DRIVE)],
             x_range,
+            y_range=(-0.05 * evaluator.horizon_s, 1.1 * evaluator.horizon_s),
             title="time to that contact [s]",
         ),
         Panel(
